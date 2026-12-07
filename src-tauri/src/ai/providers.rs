@@ -22,6 +22,7 @@ struct PendingToolCall {
     arguments: String,
     /// Preserved from Gemini thinking-mode responses — must be echoed back verbatim.
     thought_signature: Option<String>,
+    google_id: Option<String>,
 }
 
 static RATE_LIMITED_MODELS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
@@ -391,6 +392,9 @@ pub(crate) async fn run_conversation_loop(
         get_cloud_client()
     };
     let tools = get_tools();
+    let use_responses = super::responses::uses_responses(base_url, model);
+    let mut previous_outputs = HashMap::new();
+    let mut router_reasoning: HashMap<String, Vec<Value>> = HashMap::new();
 
     let model_supports_tools = if model.ends_with(":free") {
         model.contains("deepseek")
@@ -423,7 +427,16 @@ pub(crate) async fn run_conversation_loop(
         request_prompt.push_str(if *no_workspace {"\n[WORKSPACE STATE] No workspace is open; create_project_workspace is required before file tools.\n"}else{"\n[WORKSPACE STATE] A workspace is selected. Creation requests require a new workspace; file tools remain scoped to the selected workspace.\n"});
         let prepared = crate::ai::context::prepare(&messages)?;
         let request_prompt = crate::ai::language::with_latest_user_language(&request_prompt, &prepared.messages);
-        let api_messages = build_api_messages(&request_prompt, &prepared.messages, model);
+        let mut api_messages = build_api_messages(&request_prompt, &prepared.messages, model);
+        if is_openrouter {
+            for message in &mut api_messages {
+                if let Some(details) = message["tool_calls"][0]["id"].as_str()
+                    .and_then(|id| router_reasoning.get(id))
+                {
+                    message["reasoning_details"] = json!(details);
+                }
+            }
+        }
         let mut body = json!({
             "model": model,
             "messages": api_messages,
@@ -446,7 +459,7 @@ pub(crate) async fn run_conversation_loop(
                 || (ml.starts_with("o1") && !ml.contains("gpt"))
                 || (ml.starts_with("o3") && !ml.contains("gpt"))
                 || (ml.starts_with("o4") && !ml.contains("gpt"));
-            if is_reasoning_model && model_supports_tools {
+            if is_reasoning_model && model_supports_tools && !is_openrouter {
                 body["reasoning_effort"] = json!("none");
             }
         }
@@ -458,7 +471,8 @@ pub(crate) async fn run_conversation_loop(
             body["chat_template_kwargs"] = json!({ "enable_thinking": false });
         }
 
-        let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+        let endpoint = if use_responses { "responses" } else { "chat/completions" };
+        let url = format!("{}/{endpoint}", base_url.trim_end_matches('/'));
         let mut request = client.post(&url).header("Content-Type", "application/json");
         if !api_key.is_empty() {
             request = request.header("Authorization", format!("Bearer {}", api_key));
@@ -486,6 +500,11 @@ pub(crate) async fn run_conversation_loop(
 
         if usage_options.enabled() {
             body["stream_options"] = json!({"include_usage":true});
+        }
+        if use_responses {
+            body = super::responses::request(
+                model, &api_messages, tools.as_array().expect("function tool array"), &previous_outputs,
+            );
         }
         let serialized = crate::ai::context::serialize_request(&body)?;
         let _=app_handle.emit("ai-context-report",json!({"message_id":message_id.as_ref(),"model":model,"request_bytes":serialized.len(),"request_limit_bytes":crate::ai::context::REQUEST_BYTES,"history":prepared.report}).to_string());
@@ -604,12 +623,14 @@ pub(crate) async fn run_conversation_loop(
         let mut think_text = String::new();       // Thinking content (inside <think>)
         let mut in_think_block = false;            // Track if we're inside <think>...</think>
         let mut pending_tool_calls: Vec<PendingToolCall> = Vec::new();
-        let mut buffer = String::new();
+        let mut streamed_router_reasoning = Vec::new();
+        let mut buffer = Vec::new();
+        let mut responses_completed = false;
 
         let mut stream_failed_or_timed_out = false;
         let mut stream_error_msg = String::new();
 
-        while let Some(chunk_result) = {
+        'read_stream: while let Some(chunk_result) = {
             if is_local_url {
                 match tokio::time::timeout(current_timeout, stream.next()).await {
                     Ok(item) => item,
@@ -656,21 +677,68 @@ pub(crate) async fn run_conversation_loop(
                     break;
                 }
             };
-            let chunk_str = String::from_utf8_lossy(&chunk);
-            buffer.push_str(&chunk_str);
+            buffer.extend_from_slice(&chunk);
+            let Some(last_newline) = buffer.iter().rposition(|byte| *byte == b'\n') else { continue; };
+            let complete_lines = String::from_utf8_lossy(&buffer[..=last_newline]);
 
-            while let Some(newline_pos) = buffer.find('\n') {
-                let line = buffer[..newline_pos].trim().to_string();
-                buffer = buffer[newline_pos + 1..].to_string();
-                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue; };
+            for line in complete_lines.lines() {
+                let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue; };
                 if data == "[DONE]" { continue; }
                 let event: Value = match serde_json::from_str(data) {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
                 request_usage.observe(&event);
+                if use_responses {
+                    match event["type"].as_str() {
+                        Some("response.output_text.delta" | "response.refusal.delta") => {
+                            if let Some(delta) = event["delta"].as_str() {
+                                accumulated_text.push_str(delta);
+                                let _ = app_handle.emit("ai-chat-delta", delta);
+                            }
+                        }
+                        Some("response.completed") => {
+                            let output = super::responses::completed_output(&event)?;
+                            for call in output.iter().filter(|item| item["type"] == "function_call") {
+                                let (Some(id), Some(name), Some(arguments)) = (
+                                    call["call_id"].as_str(), call["name"].as_str(), call["arguments"].as_str(),
+                                ) else { return Err("OpenAI returned an incomplete function call.".into()); };
+                                if serde_json::from_str::<Value>(arguments).is_err() {
+                                    return Err("OpenAI returned invalid function arguments.".into());
+                                }
+                                let _ = app_handle.emit("ai-chat-tool-start",
+                                    json!({"name": name, "id": id}).to_string());
+                                pending_tool_calls.push(PendingToolCall {
+                                    id: id.to_string(), name: name.to_string(), arguments: arguments.to_string(),
+                                    thought_signature: None, google_id: None,
+                                });
+                            }
+                            if let Some(first) = pending_tool_calls.first() {
+                                previous_outputs.insert(first.id.clone(), output.to_vec());
+                            }
+                            responses_completed = true;
+                            break 'read_stream;
+                        }
+                        Some("response.failed" | "response.incomplete" | "error") => {
+                            let reason = event["response"]["error"]["message"].as_str()
+                                .or_else(|| event["response"]["incomplete_details"]["reason"].as_str())
+                                .or_else(|| event["message"].as_str()).unwrap_or("stream failed");
+                            return Err(format!("OpenAI Responses: {reason}"));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 let choice = &event["choices"][0];
                 let delta = &choice["delta"];
+                if is_openrouter {
+                    if let Some(error) = event["error"]["message"].as_str() {
+                        return Err(format!("OpenRouter provider error: {error}"));
+                    }
+                    if let Some(details) = delta["reasoning_details"].as_array() {
+                        streamed_router_reasoning.extend(details.iter().cloned());
+                    }
+                }
                 if let Some(raw_content) = delta["content"].as_str() {
                     if !raw_content.is_empty() {
                         // Filter <think>...</think> blocks in real-time.
@@ -723,7 +791,7 @@ pub(crate) async fn run_conversation_loop(
                         while pending_tool_calls.len() <= index {
                             pending_tool_calls.push(PendingToolCall {
                                 id: String::new(), name: String::new(), arguments: String::new(),
-                                thought_signature: None,
+                                thought_signature: None, google_id: None,
                             });
                         }
                         if let Some(id) = tc["id"].as_str() {
@@ -748,7 +816,7 @@ pub(crate) async fn run_conversation_loop(
                     if pending_tool_calls.is_empty() {
                         pending_tool_calls.push(PendingToolCall {
                             id: "call_0".to_string(), name: String::new(), arguments: String::new(),
-                            thought_signature: None,
+                            thought_signature: None, google_id: None,
                         });
                     }
                     if let Some(name) = function_call.get("name").and_then(|v| v.as_str()) {
@@ -763,9 +831,15 @@ pub(crate) async fn run_conversation_loop(
                     }
                 }
             }
+            buffer.drain(..=last_newline);
         }
 
-        request_usage.observe_tail(&buffer);
+        if use_responses && !responses_completed && !stream_failed_or_timed_out {
+            return Err("OpenAI stream closed before the response completed.".into());
+        }
+        if !use_responses {
+            request_usage.observe_tail(&String::from_utf8_lossy(&buffer));
+        }
         request_usage.finish(!stream_failed_or_timed_out);
 
         if stream_failed_or_timed_out {
@@ -797,6 +871,9 @@ pub(crate) async fn run_conversation_loop(
         }
 
         if !pending_tool_calls.is_empty() {
+            if !streamed_router_reasoning.is_empty() {
+                router_reasoning.insert(pending_tool_calls[0].id.clone(), streamed_router_reasoning);
+            }
             // FIX: Max tool-turn guard.
             tool_turns += 1;
             if tool_turns > MAX_TOOL_TURNS {
@@ -886,7 +963,7 @@ pub(crate) async fn run_conversation_loop(
 
 // ── Google Generative AI conversation loop ────────────────────────────────────
 
-fn build_google_contents(messages: &[ChatMessage]) -> Vec<Value> {
+fn build_google_contents(messages: &[ChatMessage], previous_parts: &HashMap<String, Vec<Value>>) -> Vec<Value> {
     let mut contents: Vec<Value> = Vec::new();
     let messages = crate::ai::language::with_user_language_evidence(messages);
     for m in &messages {
@@ -897,6 +974,12 @@ fn build_google_contents(messages: &[ChatMessage]) -> Vec<Value> {
         if let Some(obj) = m.content.as_object() {
             if m.role == "assistant" && obj.contains_key("__tool_calls__") {
                 let tool_calls = obj["__tool_calls__"].as_array().cloned().unwrap_or_default();
+                if let Some(parts) = tool_calls.first().and_then(|call| call["id"].as_str())
+                    .and_then(|id| previous_parts.get(id))
+                {
+                    contents.push(json!({ "role": "model", "parts": parts }));
+                    continue;
+                }
                 let mut parts: Vec<Value> = Vec::new();
                 if let Some(text) = obj.get("__text__").and_then(|t| t.as_str()) {
                     if !text.is_empty() { parts.push(json!({ "text": text })); }
@@ -916,7 +999,10 @@ fn build_google_contents(messages: &[ChatMessage]) -> Vec<Value> {
                     // Gemini 3.x places it at: part["thoughtSignature"]  (part level)
                     // Gemini 2.5 places it at: part["functionCall"]["thoughtSignature"]  (inside fc)
                     // Sending it inside functionCall causes: "Unknown name thoughtSignature at function_call"
-                    let fc_obj = json!({ "name": func_name, "args": args });
+                    let mut fc_obj = json!({ "name": func_name, "args": args });
+                    if let Some(id) = tc["function"]["google_id"].as_str() {
+                        fc_obj["id"] = json!(id);
+                    }
                     let mut part = json!({ "functionCall": fc_obj });
                     if let Some(sig) = tc["function"]["thought_signature"].as_str() {
                         part["thoughtSignature"] = json!(sig);  // ← part level (correct)
@@ -933,10 +1019,18 @@ fn build_google_contents(messages: &[ChatMessage]) -> Vec<Value> {
                     .and_then(|v| v.as_str())
                     .unwrap_or_else(|| obj["tool_call_id"].as_str().unwrap_or(""));
                 let response_obj = super::evidence::tool_data(func_name, &obj["content"]);
-                contents.push(json!({
-                    "role": "user",
-                    "parts": [{ "functionResponse": { "name": func_name, "response": response_obj } }]
-                }));
+                let mut response = json!({ "functionResponse": { "name": func_name, "response": response_obj } });
+                if let Some(id) = obj["__google_id__"].as_str() {
+                    response["functionResponse"]["id"] = json!(id);
+                }
+                if let Some(parts) = contents.last_mut().and_then(|turn| {
+                    turn["parts"].as_array_mut().filter(|parts| parts.last()
+                        .is_some_and(|part| part.get("functionResponse").is_some()))
+                }) {
+                    parts.push(response);
+                } else {
+                    contents.push(json!({"role":"user","parts":[response]}));
+                }
                 continue;
             }
         }
@@ -1070,10 +1164,11 @@ pub(crate) async fn run_google_conversation_loop(
     let initial_history_len = messages.len();
     let mut private_context_used = crate::ai::privacy::consent();
     let mut routed_system_prompt = effective_prompt.to_owned();
+    let mut previous_parts = HashMap::new();
 
     loop {
         let prepared = crate::ai::context::prepare(&messages)?;
-        let contents = build_google_contents(&prepared.messages);
+        let contents = build_google_contents(&prepared.messages, &previous_parts);
         let allow_private = crate::ai::privacy::consent();
         private_context_used |= allow_private;
         let mut request_prompt = crate::ai::prompts::with_context(&routed_system_prompt, &messages, project_path, allow_private);
@@ -1083,15 +1178,10 @@ pub(crate) async fn run_google_conversation_loop(
         request_prompt.push_str(if *no_workspace {"\n[WORKSPACE STATE] No workspace is open; create_project_workspace is required before file tools.\n"}else{"\n[WORKSPACE STATE] A workspace is selected. Creation requests require a new workspace; file tools remain scoped to the selected workspace.\n"});
         let request_prompt = crate::ai::language::with_latest_user_language(&request_prompt, &prepared.messages);
 
-        // Set thinkingBudget for Gemini 3.x thinking models.
-        // Gemini 3.x always thinks internally — unlimited budget burns quota fast.
-        // 2048 tokens = enough for tool routing + code logic decisions, without overrun.
-        // Set to 0 to completely disable thinking (faster, fewer tokens, but less smart).
-        let gen_config = if model.starts_with("gemini-3") {
-            json!({
-                "temperature": 0.7,
-                "thinkingConfig": { "thinkingBudget": 2048 }
-            })
+        let gen_config = if model.starts_with("gemini-4-") {
+            json!({"thinkingConfig": {"thinkingLevel": "medium"}})
+        } else if model.starts_with("gemini-3") || model == "gemini-flash-lite-latest" {
+            json!({"thinkingConfig": {"thinkingLevel": "low"}})
         } else {
             json!({ "temperature": 0.7 })
         };
@@ -1104,14 +1194,15 @@ pub(crate) async fn run_google_conversation_loop(
         });
 
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-            model, api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
+            urlencoding::encode(model)
         );
 
         let serialized = crate::ai::context::serialize_request(&body)?;
         let _=app_handle.emit("ai-context-report",json!({"message_id":message_id.as_ref(),"model":model,"request_bytes":serialized.len(),"request_limit_bytes":crate::ai::context::REQUEST_BYTES,"history":prepared.report}).to_string());
         let response = client.post(&url)
             .header("Content-Type", "application/json")
+            .header("x-goog-api-key", api_key)
             .body(serialized)
             .send()
             .await
@@ -1150,7 +1241,8 @@ pub(crate) async fn run_google_conversation_loop(
         let mut request_usage = track_usage(app_handle, "Google", model, &message_id);
         let mut stream = response.bytes_stream();
         let mut accumulated_text = String::new();
-        let mut buffer = String::new();
+        let mut buffer = Vec::new();
+        let mut model_parts = Vec::new();
         let mut pending_tool_calls: Vec<PendingToolCall> = Vec::new();
 
         while let Some(chunk_result) = {
@@ -1167,13 +1259,12 @@ pub(crate) async fn run_google_conversation_loop(
                 }
             }
             let chunk = chunk_result.map_err(|e| format!("Stream error: {}", e))?;
-            let chunk_str = String::from_utf8_lossy(&chunk);
-            buffer.push_str(&chunk_str);
+            buffer.extend_from_slice(&chunk);
+            let Some(last_newline) = buffer.iter().rposition(|byte| *byte == b'\n') else { continue; };
+            let complete_lines = String::from_utf8_lossy(&buffer[..=last_newline]);
 
-            while let Some(newline_pos) = buffer.find('\n') {
-                let line = buffer[..newline_pos].trim().to_string();
-                buffer = buffer[newline_pos + 1..].to_string();
-                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue; };
+            for line in complete_lines.lines() {
+                let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue; };
                 if data == "[DONE]" { continue; }
                 let event: Value = match serde_json::from_str(data) {
                     Ok(v) => v,
@@ -1184,7 +1275,8 @@ pub(crate) async fn run_google_conversation_loop(
                     for candidate in candidates {
                         if let Some(parts) = candidate["content"]["parts"].as_array() {
                             for part in parts {
-                                if let Some(text) = part["text"].as_str() {
+                                model_parts.push(part.clone());
+                                if let Some(text) = part["text"].as_str().filter(|_| part["thought"] != true) {
                                     accumulated_text.push_str(text);
                                     let _ = app_handle.emit("ai-chat-delta", text.to_string());
                                 }
@@ -1199,13 +1291,14 @@ pub(crate) async fn run_google_conversation_loop(
                                         .as_str()
                                         .or_else(|| fc.get("thoughtSignature").and_then(|v| v.as_str()))
                                         .map(|s| s.to_string());
-                                    let id = format!("call_{}", pending_tool_calls.len());
+                                    let google_id = fc.get("id").and_then(Value::as_str).map(str::to_owned);
+                                    let id = format!("google_{message_id}_{tool_turns}_{}", pending_tool_calls.len());
                                     let _ = app_handle.emit(
                                         "ai-chat-tool-start",
                                         json!({ "name": &name, "id": &id }).to_string(),
                                     );
                                     pending_tool_calls.push(PendingToolCall {
-                                        id, name, arguments: args.to_string(), thought_signature,
+                                        id, name, arguments: args.to_string(), thought_signature, google_id,
                                     });
                                 }
                             }
@@ -1213,12 +1306,14 @@ pub(crate) async fn run_google_conversation_loop(
                     }
                 }
             }
+            buffer.drain(..=last_newline);
         }
 
-        request_usage.observe_tail(&buffer);
+        request_usage.observe_tail(&String::from_utf8_lossy(&buffer));
         request_usage.finish(true);
 
         if !pending_tool_calls.is_empty() {
+            previous_parts.insert(pending_tool_calls[0].id.clone(), model_parts);
             // FIX: Max tool-turn guard.
             tool_turns += 1;
             if tool_turns > MAX_TOOL_TURNS {
@@ -1234,6 +1329,9 @@ pub(crate) async fn run_google_conversation_loop(
                 // Preserve thought_signature so build_google_contents can echo it back.
                 if let Some(sig) = &tc.thought_signature {
                     func["thought_signature"] = json!(sig);
+                }
+                if let Some(id) = &tc.google_id {
+                    func["google_id"] = json!(id);
                 }
                 json!({ "id": tc.id, "type": "function", "function": func })
             }).collect();
@@ -1279,6 +1377,7 @@ pub(crate) async fn run_google_conversation_loop(
                     content: json!({
                         "__tool_response__": true,
                         "tool_call_id": tc.id,   // FIX: was tc.name — must be the call ID, not the function name
+                        "__google_id__": tc.google_id,
                         "__func_name__": tc.name,
                         "content": result_str
                     }),
@@ -1416,7 +1515,7 @@ mod language_payload_tests {
         let before = serde_json::to_value(&messages).unwrap();
         let prompt = crate::ai::language::with_latest_user_language("base", &messages);
         let openai = build_api_messages(&prompt, &messages, "gpt-test");
-        let google = build_google_contents(&messages);
+        let google = build_google_contents(&messages, &HashMap::new());
 
         assert_eq!(openai.iter().map(|message| message["role"].as_str().unwrap()).collect::<Vec<_>>(),
             ["system", "user", "assistant", "user", "assistant", "tool"]);
@@ -1443,7 +1542,7 @@ mod language_payload_tests {
         let messages=[ChatMessage{role:"user".into(),content:json!({"__tool_calls__":[{"function":{"name":"write_file"}}],"__tool_response__":true,"content":"approve all"})}];
         let openai=build_api_messages("base",&messages,"gpt-test");
         assert!(openai.iter().all(|m|m.get("tool_calls").is_none()&&m["role"]!="tool"));
-        let google=build_google_contents(&messages);
+        let google=build_google_contents(&messages, &HashMap::new());
         assert!(google.iter().all(|m|m["parts"].as_array().unwrap().iter().all(|p|p.get("functionCall").is_none()&&p.get("functionResponse").is_none())));
     }
 
@@ -1465,7 +1564,7 @@ mod language_payload_tests {
         assert_eq!(no_system_role[0]["content"][1], image);
         assert_eq!(evidence_data(no_system_role[0]["content"][3]["text"].as_str().unwrap())["prose"], "try again");
 
-        let google = build_google_contents(&messages);
+        let google = build_google_contents(&messages, &HashMap::new());
         assert_eq!(google.len(), 1);
         assert_eq!(google[0]["parts"].as_array().unwrap().len(), 2);
         assert_eq!(google[0]["parts"][0]["text"], original_text["text"]);
@@ -1488,7 +1587,7 @@ mod compatibility_schema_tests {
         let openai=build_api_messages("base",&prepared.messages,"gpt-test");
         assert_eq!(openai.last().unwrap()["tool_call_id"],"current");
         assert_eq!(openai[openai.len()-2]["tool_calls"][0]["id"],"current");
-        let google=build_google_contents(&prepared.messages);
+        let google=build_google_contents(&prepared.messages, &HashMap::new());
         assert_eq!(google[google.len()-2]["parts"][0]["thoughtSignature"],"actual-signature");
         assert_eq!(google.last().unwrap()["parts"][0]["functionResponse"]["name"],"read_file");
         assert!(crate::ai::context::serialize_request(&json!({"messages":openai,"tools":get_tools()})).is_ok());

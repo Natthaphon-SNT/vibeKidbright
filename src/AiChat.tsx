@@ -8,6 +8,33 @@ import PrivateContextConsent from "./PrivateContextConsent";
 import { summarizeUsage, upsertUsageReport, usageDetails, usageReportFromEvent, usageText } from "./aiUsage";
 import type { TokenUsageReport } from "./aiUsage";
 
+const MODEL_PRESETS = {
+    openai: [
+        ["gpt-6.2-sol", "GPT-6.2 Sol"],
+        ["gpt-6.2-astra", "GPT-6.2 Astra"],
+        ["gpt-6.1-terra", "GPT-6.1 Terra"],
+        ["gpt-6-luna", "GPT-6 Luna"],
+    ],
+    openrouter: [
+        ["openrouter/free", "Free Models Router"],
+        ["openrouter/auto-code", "Auto Code (paid)"],
+        ["openrouter/auto", "Auto Router (paid)"],
+        ["anthropic/claude-opus-5.5", "Claude Opus 5.5"],
+        ["anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5"],
+        ["google/gemini-4-neon", "Gemini 4 Neon"],
+        ["openai/gpt-6.2-sol", "GPT-6.2 Sol"],
+        ["deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017"],
+        ["qwen/qwen4-35b-a3b", "Qwen4 35B A3B"],
+        ["mistralai/mistral-large-4-0", "Mistral Large 4"],
+    ],
+    google: [
+        ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+        ["gemini-4-neon", "Gemini 4 Neon"],
+        ["gemini-4-carbon", "Gemini 4 Carbon"],
+        ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"],
+    ],
+} as const;
+
 interface Message {
     id: string;
     role: "user" | "assistant";
@@ -100,15 +127,17 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
     const [baseUrlInput, setBaseUrlInput] = useState("https://api.openai.com/v1");
     const [provider, setProvider] = useState<"openai" | "local" | "openrouter" | "google">("openai");
     const [providerInput, setProviderInput] = useState<"openai" | "local" | "openrouter" | "google">("openai");
-    const [modelInput, setModelInput] = useState("gpt-4.1");
+    const [modelInput, setModelInput] = useState("gpt-6.2-sol");
+    const [localModels, setLocalModels] = useState<{ url: string; ids: string[] }>();
+    const [loadingLocalModels, setLoadingLocalModels] = useState(false);
     const [openrouterApiKey, setOpenrouterApiKey] = useState("");
     const [openrouterApiKeyInput, setOpenrouterApiKeyInput] = useState("");
-    const [_openrouterModel, setOpenrouterModel] = useState("google/gemini-2.5-flash:free");
-    const [openrouterModelInput, setOpenrouterModelInput] = useState("google/gemini-2.5-flash:free");
+    const [_openrouterModel, setOpenrouterModel] = useState("openrouter/free");
+    const [openrouterModelInput, setOpenrouterModelInput] = useState("openrouter/free");
     const [googleApiKey, setGoogleApiKey] = useState("");
     const [googleApiKeyInput, setGoogleApiKeyInput] = useState("");
-    const [_googleModel, setGoogleModel] = useState("gemini-2.5-flash");
-    const [googleModelInput, setGoogleModelInput] = useState("gemini-2.5-flash");
+    const [_googleModel, setGoogleModel] = useState("gemini-4-hydrogen");
+    const [googleModelInput, setGoogleModelInput] = useState("gemini-4-hydrogen");
     const [knowledgeFiles, setKnowledgeFiles] = useState<string[]>([]);
     const [isIndexing, setIsIndexing] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -521,17 +550,34 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
     };
 
     const handleProviderChange = (newProvider: "openai" | "local" | "openrouter" | "google") => {
+        if (newProvider === providerInput) return;
         setProviderInput(newProvider);
         if (newProvider === "openai") {
             setBaseUrlInput("https://api.openai.com/v1");
-            setModelInput("gpt-4.1");
+            setModelInput("gpt-6.2-sol");
         } else if (newProvider === "local") {
             setBaseUrlInput("http://localhost:1234/v1");
-            setModelInput("qwen2.5-coder-7b-instruct");
+            setModelInput("");
         } else if (newProvider === "openrouter") {
             setBaseUrlInput("https://openrouter.ai/api/v1");
         }
         // google — URL is fixed server-side
+    };
+
+    const loadLocalModels = async () => {
+        const url = baseUrlInput.trim();
+        if (!url) return;
+        setLoadingLocalModels(true);
+        setLocalModels(undefined);
+        try {
+            const ids = await invoke<string[]>("list_local_ai_models", { baseUrl: url, apiKey: apiKeyInput });
+            setLocalModels({ url, ids });
+            if (!ids.length) toast("The local server reported no models.", "error");
+        } catch (error) {
+            toast(String(error), "error");
+        } finally {
+            setLoadingLocalModels(false);
+        }
     };
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -886,7 +932,7 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                     <div>
                                         <label className="text-xs text-neutral-400 mb-2 flex justify-between items-center font-bold uppercase tracking-wider">
                                             <span>Cloud Model</span>
-                                            <a href="https://platform.openai.com/docs/models" target="_blank" rel="noreferrer" className="text-[10px] text-violet-400 hover:underline normal-case tracking-normal font-normal">Browse all models ↗</a>
+                                            <a href="https://developers.openai.com/api/docs/models" target="_blank" rel="noreferrer" className="text-[10px] text-violet-400 hover:underline normal-case tracking-normal font-normal">Browse all models ↗</a>
                                         </label>
                                         <select
                                             value={modelInput}
@@ -894,31 +940,15 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                             className="w-full bg-neutral-900 border border-neutral-600 rounded-lg px-3 py-2 text-sm text-neutral-200 focus:outline-none focus:border-violet-500 transition-colors appearance-none cursor-pointer"
                                             style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")`, backgroundRepeat: "no-repeat", backgroundPosition: "right 12px center" }}
                                         >
-                                            <optgroup label="🌟 GPT-5.6 Series (Newest)">
-                                                <option value="gpt-5.6-astra">🌟 GPT-5.6 Astra (Most Powerful)</option>
-                                                <option value="gpt-5.6-terra">GPT-5.6 Terra (Balanced)</option>
-                                                <option value="gpt-5.6-luna">GPT-5.6 Luna (Fast &amp; Efficient)</option>
-                                            </optgroup>
-                                            <optgroup label="⭐ GPT-4.1 Series">
-                                                <option value="gpt-4.1">⭐ GPT-4.1 (Best Coding + Vision)</option>
-                                                <option value="gpt-4.1-mini">GPT-4.1 Mini (Fast &amp; Cheap)</option>
-                                                <option value="gpt-4.1-nano">GPT-4.1 Nano (Lightest)</option>
-                                            </optgroup>
-                                            <optgroup label="🚀 GPT-4o Series">
-                                                <option value="gpt-4o">GPT-4o (Vision + Tools)</option>
-                                                <option value="gpt-4o-mini">GPT-4o Mini</option>
-                                            </optgroup>
-                                            <optgroup label="🧠 Reasoning Series">
-                                                <option value="o3">o3 (Best Reasoning)</option>
-                                                <option value="o4-mini">o4-mini (Reasoning — Fast)</option>
-                                                <option value="o3-mini">o3-mini (Reasoning — Economy)</option>
-                                            </optgroup>
+                                            {MODEL_PRESETS.openai.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                                            {modelInput && !MODEL_PRESETS.openai.some(([id]) => id === modelInput) &&
+                                                <option value={modelInput}>{modelInput}</option>}
                                         </select>
                                         <input
                                             type="text"
                                             value={modelInput}
                                             onChange={(e) => setModelInput(e.target.value)}
-                                            placeholder="หรือพิมพ์ Model ID เอง เช่น gpt-4.1"
+                                            placeholder="หรือพิมพ์ Model ID เอง เช่น gpt-6.2-sol"
                                             className="w-full mt-1.5 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-violet-500 transition-colors font-mono"
                                         />
                                     </div>
@@ -946,17 +976,27 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                         </div>
                                     </div>
                                     <div>
-                                        <label className="text-xs text-neutral-400 mb-1 block">
+                                        <label htmlFor="local-ai-model" className="text-xs text-neutral-400 mb-1 block">
                                             Local Model ID
                                         </label>
                                         <input
+                                            id="local-ai-model"
+                                            list="local-ai-models"
                                             type="text"
                                             value={modelInput}
                                             onChange={(e) => setModelInput(e.target.value)}
-                                            placeholder="qwen2.5-coder-7b-instruct"
+                                            placeholder="Enter the model ID from your local server"
                                             className="w-full bg-neutral-900 border border-neutral-600 rounded-lg px-3 py-2 text-sm text-neutral-200 focus:outline-none focus:border-emerald-500 transition-colors"
                                         />
-                                        <p className="text-[10px] text-amber-500 mt-1 font-bold">⚠️ Must match the "Model ID" in LM Studio</p>
+                                        <datalist id="local-ai-models">
+                                            {localModels?.url === baseUrlInput.trim() &&
+                                                localModels.ids.map(id => <option key={id} value={id} />)}
+                                        </datalist>
+                                        <button type="button" disabled={loadingLocalModels || !baseUrlInput.trim()}
+                                            onClick={() => void loadLocalModels()}
+                                            className="mt-2 text-xs text-emerald-400 hover:underline disabled:opacity-50">
+                                            {loadingLocalModels ? "Checking local server…" : "List installed models"}
+                                        </button>
                                     </div>
                                     <div>
                                         <label className="text-xs text-neutral-400 mb-1 block">
@@ -1006,56 +1046,15 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                         className="w-full bg-neutral-900 border border-neutral-600 rounded-lg px-3 py-2 text-sm text-neutral-200 focus:outline-none focus:border-orange-500 transition-colors appearance-none cursor-pointer"
                                         style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")`, backgroundRepeat: "no-repeat", backgroundPosition: "right 12px center" }}
                                     >
-                                        <optgroup label="🆓 Free — Best for Coding">
-                                            <option value="google/gemini-2.5-flash:free">⭐ Gemini 2.5 Flash (Fast &amp; Free)</option>
-                                            <option value="google/gemini-2.5-flash-lite:free">Gemini 2.5 Flash Lite (Lightest — Free)</option>
-                                            <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B Instruct (Free)</option>
-                                            <option value="deepseek/deepseek-chat-v3-0324:free">DeepSeek V3 0324 (Free)</option>
-                                            <option value="deepseek/deepseek-r1:free">DeepSeek R1 (Reasoning — Free)</option>
-                                            <option value="qwen/qwen3-235b-a22b:free">Qwen3 235B A22B (Free)</option>
-                                            <option value="qwen/qwen-2.5-coder-32b-instruct:free">Qwen 2.5 Coder 32B (Free)</option>
-                                            <option value="mistralai/mistral-small-3.2:free">Mistral Small 3.2 (Free)</option>
-                                        </optgroup>
-                                        <optgroup label="🆓 Free — Auto Fallback">
-                                            <option value="openrouter/free">🔄 Auto Free (Smart Multi-Model Fallback)</option>
-                                        </optgroup>
-                                        <optgroup label="🏆 Premium — Claude (Anthropic)">
-                                            <option value="anthropic/claude-opus-4-5">⭐ Claude Opus 4.5 (Best Reasoning)</option>
-                                            <option value="anthropic/claude-sonnet-4-5">Claude Sonnet 4.5 (Best Coder)</option>
-                                            <option value="anthropic/claude-haiku-3-5">Claude Haiku 3.5 (Fast)</option>
-                                        </optgroup>
-                                        <optgroup label="✨ Premium — Google Gemini">
-                                            <option value="google/gemini-2.5-pro">⭐ Gemini 2.5 Pro (Best Reasoning)</option>
-                                            <option value="google/gemini-2.5-flash">Gemini 2.5 Flash (Fast &amp; Smart)</option>
-                                            <option value="google/gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Lightest)</option>
-                                        </optgroup>
-                                        <optgroup label="🚀 Premium — OpenAI">
-                                            <option value="openai/gpt-4.1">GPT-4.1 (Best Coding)</option>
-                                            <option value="openai/gpt-4.1-mini">GPT-4.1 Mini (Fast &amp; Cheap)</option>
-                                            <option value="openai/o3">o3 (Best Reasoning)</option>
-                                            <option value="openai/o4-mini">o4-mini (Reasoning Fast)</option>
-                                        </optgroup>
-                                        <optgroup label="🐉 Premium — DeepSeek">
-                                            <option value="deepseek/deepseek-r1">DeepSeek R1 (Reasoning)</option>
-                                            <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 0324 (Coding)</option>
-                                        </optgroup>
-                                        <optgroup label="🌊 Premium — Mistral">
-                                            <option value="mistralai/mistral-medium-3">Mistral Medium 3 (Balanced)</option>
-                                            <option value="mistralai/devstral-small">Devstral Small (Best Coder)</option>
-                                            <option value="mistralai/codestral-2501">Codestral 2501 (Best Coder)</option>
-                                        </optgroup>
-                                        <optgroup label="⚡ Premium — Qwen">
-                                            <option value="qwen/qwen3-235b-a22b">Qwen3 235B A22B (Powerful)</option>
-                                            <option value="qwen/qwen3-30b-a3b">Qwen3 30B A3B (Efficient)</option>
-                                            <option value="qwen/qwen-2.5-72b-instruct">Qwen 2.5 72B (Stable)</option>
-                                            <option value="qwen/qwen-2.5-coder-32b-instruct">Qwen 2.5 Coder 32B</option>
-                                        </optgroup>
+                                        {MODEL_PRESETS.openrouter.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                                        {openrouterModelInput && !MODEL_PRESETS.openrouter.some(([id]) => id === openrouterModelInput) &&
+                                            <option value={openrouterModelInput}>{openrouterModelInput}</option>}
                                     </select>
                                     <input
                                         type="text"
                                         value={openrouterModelInput}
                                         onChange={(e) => setOpenrouterModelInput(e.target.value)}
-                                        placeholder="หรือพิมพ์ Model ID เอง เช่น anthropic/claude-opus-4-5"
+                                        placeholder="หรือพิมพ์ Model ID เอง เช่น anthropic/claude-opus-5.5"
                                         className="w-full mt-1.5 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-orange-500 transition-colors font-mono"
                                     />
                                 </div>
@@ -1089,7 +1088,7 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                 <div>
                                     <label className="text-xs text-neutral-400 mb-1.5 flex justify-between items-center font-bold uppercase tracking-wider">
                                         <span>Gemini Model</span>
-                                        <a href="https://ai.google.dev/gemini-api/docs/models/gemini" target="_blank" rel="noreferrer" className="text-[10px] text-red-400 hover:underline normal-case tracking-normal font-normal">Browse all models ↗</a>
+                                        <a href="https://aistudio.google.com/docs/models/gemini" target="_blank" rel="noreferrer" className="text-[10px] text-red-400 hover:underline normal-case tracking-normal font-normal">Browse all models ↗</a>
                                     </label>
                                     <select
                                         value={googleModelInput}
@@ -1097,24 +1096,15 @@ function AiChat({ projectDir, selectedBoard = "kidbright32", onInjectCode, onApp
                                         className="w-full bg-neutral-900 border border-neutral-600 rounded-lg px-3 py-2 text-sm text-neutral-200 focus:outline-none focus:border-red-500 transition-colors appearance-none cursor-pointer"
                                         style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")`, backgroundRepeat: "no-repeat", backgroundPosition: "right 12px center" }}
                                     >
-                                        <optgroup label="🔥 Gemini 2.5 Series (Newest)">
-                                            <option value="gemini-2.5-pro">⭐ Gemini 2.5 Pro (Best Coding + Reasoning)</option>
-                                            <option value="gemini-2.5-flash">Gemini 2.5 Flash (Fast — Free tier)</option>
-                                            <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Lightest — Free)</option>
-                                        </optgroup>
-                                        <optgroup label="🚀 Gemini 2.0 Series (Stable)">
-                                            <option value="gemini-2.0-flash">Gemini 2.0 Flash (Stable)</option>
-                                        </optgroup>
-                                        <optgroup label="📦 Gemini 1.5 Series (Legacy)">
-                                            <option value="gemini-1.5-pro">Gemini 1.5 Pro (Longer Context — Paid)</option>
-                                            <option value="gemini-1.5-flash">Gemini 1.5 Flash (Stable — Free)</option>
-                                        </optgroup>
+                                        {MODEL_PRESETS.google.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                                        {googleModelInput && !MODEL_PRESETS.google.some(([id]) => id === googleModelInput) &&
+                                            <option value={googleModelInput}>{googleModelInput}</option>}
                                     </select>
                                     <input
                                         type="text"
                                         value={googleModelInput}
                                         onChange={(e) => setGoogleModelInput(e.target.value)}
-                                        placeholder="หรือพิมพ์ Model ID เอง เช่น gemini-2.5-pro"
+                                        placeholder="หรือพิมพ์ Model ID เอง เช่น gemini-4-neon"
                                         className="w-full mt-1.5 bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-red-500 transition-colors font-mono"
                                     />
                                 </div>

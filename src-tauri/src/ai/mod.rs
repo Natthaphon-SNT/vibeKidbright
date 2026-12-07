@@ -43,6 +43,7 @@
 
 pub mod config;
 pub(crate) mod wiki;
+mod responses;
 pub(crate) mod compatibility;
 pub(crate) mod project_review;
 pub(crate) mod change_journal;

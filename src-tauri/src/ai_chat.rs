@@ -6,7 +6,10 @@ use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
 // Extracted to ai/config.rs (refactoring step 1)
-use crate::ai::config::{get_secure_key, read_config};
+use crate::ai::config::{
+    get_secure_key, openrouter_model, read_config, DEFAULT_GOOGLE_MODEL,
+    DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_MODEL,
+};
 // Extracted to ai/kb.rs (refactoring step 3)
 use crate::ai::kb::{collect_kb_files, collect_kb_files_all, reindex_knowledge_base};
 // Extracted to ai/providers.rs (refactoring step 5)
@@ -516,19 +519,19 @@ pub async fn send_ai_message(
         let (key, model, url) = if prov == "openrouter" {
             (
                 get_secure_key("vibekidbright-openrouter", "openrouter_api_key"),
-                config["openrouter_model"].as_str().unwrap_or("google/gemini-2.5-flash:free").to_string(),
+                openrouter_model(config["openrouter_model"].as_str().unwrap_or(DEFAULT_OPENROUTER_MODEL)).to_string(),
                 "https://openrouter.ai/api/v1".to_string(),
             )
         } else if prov == "google" {
             (
                 get_secure_key("vibekidbright-google", "google_api_key"),
-                config["google_model"].as_str().unwrap_or("gemini-2.5-flash").to_string(),
+                config["google_model"].as_str().unwrap_or(DEFAULT_GOOGLE_MODEL).to_string(),
                 "https://generativelanguage.googleapis.com/v1beta".to_string(),
             )
         } else {
             (
                 get_secure_key("vibekidbright-openai", "api_key"),
-                config["model"].as_str().unwrap_or("gpt-4.1").to_string(),
+                config["model"].as_str().unwrap_or(if prov == "local" { "" } else { DEFAULT_OPENAI_MODEL }).to_string(),
                 config["base_url"].as_str().unwrap_or("https://api.openai.com/v1").to_string(),
             )
         };
@@ -548,6 +551,10 @@ pub async fn send_ai_message(
     } else {
         raw_model
     };
+    let model = model.trim().to_owned();
+    if model.is_empty() {
+        return Err("Choose a model in AI Provider Settings.".into());
+    }
 
     if api_key.is_empty() && provider == "openrouter" {
         return Err("OpenRouter API key not set. Please configure it in AI Provider Settings.".to_string());
@@ -589,130 +596,11 @@ pub async fn send_ai_message(
     let work_generation_guard = Arc::clone(&generation_guard);
     let mut work = tokio::spawn(async move {
         let _generation_guard = work_generation_guard;
-        let mut try_queue: Vec<(String, String, String, String, String)> = vec![];
-        let (config_google_key, config_google_model, config_or_key, config_or_model) = {
-            let config = read_config();
-            (
-                get_secure_key("vibekidbright-google", "google_api_key"),
-                config["google_model"].as_str().unwrap_or("gemini-2.5-flash").to_string(),
-                get_secure_key("vibekidbright-openrouter", "openrouter_api_key"),
-                config["openrouter_model"]
-                    .as_str()
-                    .unwrap_or("google/gemini-2.5-flash:free")
-                    .to_string(),
-            )
-        };
-
-        // A model is free-tier ONLY if it explicitly ends with ":free" suffix
-        // (OpenRouter convention). Google and OpenAI/paid models always go through
-        // direct call — gemini-2.5-flash-lite and similar models can be charged
-        // when the free quota is exceeded, so they must NOT use fallback routing.
-        let is_free_tier = model.to_lowercase().ends_with(":free")
-            || model == "free"
-            || model == "openrouter/free"
-            || model == "auto-free";
-
-        if model == "free" || model == "openrouter/free" || model == "auto-free" {
-            let best_free_models = vec![
-                // ── Tier 1: Best reasoning + coding free models ───────────────
-                "google/gemini-2.5-flash:free",             // Best overall free
-                "google/gemini-2.5-flash-lite:free",        // Lightest Gemini free
-                "meta-llama/llama-3.3-70b-instruct:free",   // Llama 3.3 70B
-                "deepseek/deepseek-chat-v3-0324:free",      // DeepSeek V3 (latest)
-                "deepseek/deepseek-r1:free",                // DeepSeek R1 reasoning
-                "qwen/qwen3-235b-a22b:free",                // Qwen3 flagship free
-                "qwen/qwen-2.5-coder-32b-instruct:free",   // Best coder free
-                "mistralai/mistral-small-3.2:free",         // Mistral small free
-                // ── Tier 2: Mid-size free models ──────────────────────────────
-                "meta-llama/llama-3.1-70b-instruct:free",
-                "microsoft/phi-4-multimodal-instruct:free",
-                "mistralai/mistral-7b-instruct:free",
-                "google/gemma-3-12b-it:free",
-                "qwen/qwen-2.5-7b-instruct:free",
-            ];
-            
-            let or_url = "https://openrouter.ai/api/v1".to_string();
-            let actual_or_key = if provider == "openrouter" && !api_key.is_empty() { api_key.clone() } else { config_or_key.clone() };
-            
-            for m in best_free_models {
-                try_queue.push((
-                    "openrouter".to_string(),
-                    m.to_string(),
-                    or_url.clone(),
-                    actual_or_key.clone(),
-                    format!("{} [AUTO-FREE]", m),
-                ));
-            }
-            
-            if !config_google_key.is_empty() {
-                try_queue.push((
-                    "google".to_string(), config_google_model.clone(),
-                    "https://generativelanguage.googleapis.com/v1beta".to_string(),
-                    config_google_key.clone(),
-                    format!("{} [AUTO-FREE Google Fallback]", config_google_model),
-                ));
-            }
-        } else if is_free_tier && provider != "local" {
-            // Free-tier cloud models: try primary model first, then fallback to Google/OpenRouter.
-            // NOTE: "local" provider is excluded — local models go straight to direct call below.
-            try_queue.push((
-                provider.clone(), model.clone(), base_url.clone(), api_key.clone(),
-                format!("{} [FREE]", model),
-            ));
-            if !config_google_key.is_empty()
-                && !(provider == "google" && model == config_google_model)
-            {
-                try_queue.push((
-                    "google".to_string(), config_google_model.clone(),
-                    "https://generativelanguage.googleapis.com/v1beta".to_string(),
-                    config_google_key.clone(),
-                    format!("{} [FREE Fallback]", config_google_model),
-                ));
-            }
-            if !config_or_key.is_empty() {
-                if !(provider == "openrouter" && model == config_or_model) {
-                    try_queue.push((
-                        "openrouter".to_string(), config_or_model.clone(),
-                        "https://openrouter.ai/api/v1".to_string(),
-                        config_or_key.clone(),
-                        format!("{} [FREE Fallback]", config_or_model),
-                    ));
-                }
-                
-                // Add guaranteed working fallbacks just in case the user's config_or_model is deprecated/removed.
-                let guaranteed_fallbacks = vec![
-                    "google/gemini-2.5-flash:free",
-                    "meta-llama/llama-3.3-70b-instruct:free",
-                    "qwen/qwen-2.5-coder-32b-instruct:free",
-                    "deepseek/deepseek-chat:free",
-                    "nvidia/llama-3.1-nemotron-70b-instruct:free",
-                    "mistralai/mistral-7b-instruct:free",
-                ];
-                for gf in guaranteed_fallbacks {
-                    if gf != config_or_model && gf != model {
-                        try_queue.push((
-                            "openrouter".to_string(), gf.to_string(),
-                            "https://openrouter.ai/api/v1".to_string(),
-                            config_or_key.clone(),
-                            format!("{} [EMERGENCY FALLBACK]", gf),
-                        ));
-                    }
-                }
-            }
+        let badge = if provider == "local" {
+            format!("{model} [LOCAL]")
         } else {
-            // Paid models OR local provider: single direct call, no fallback.
-            try_queue.push((
-                provider.clone(), model.clone(), base_url.clone(), api_key.clone(),
-                if provider == "local" {
-                    format!("{} [LOCAL]", model)
-                } else {
-                    format!("{} [PAID]", model)
-                },
-            ));
-        }
-
-        let mut final_error = String::new();
-
+            model.clone()
+        };
         let mut dynamic_system_prompt = SYSTEM_PROMPT.to_string();
         dynamic_system_prompt.push_str(crate::ai::prompts::selection_context(selected_board.as_deref()));
         if selected_board_changed.unwrap_or(true) {
@@ -743,97 +631,50 @@ pub async fn send_ai_message(
 
         dynamic_system_prompt.push_str("\n\n[CRITICAL GUARDRAIL]\nห้าม assume หรือ fallback ไปใช้บอร์ดรุ่นอื่น (เช่น KidBright32 รุ่นเก่า) โดยเด็ดขาด หากข้อมูลฮาร์ดแวร์ไม่ชัดเจน หรือไม่ตรงกับที่ระบุใน Knowledge Base ให้ถามผู้ใช้ก่อนเสมอ\n");
 
-        for (prov, mod_name, url, key, badge) in try_queue {
-            {
-                let mut lock = get_rate_limited_models().lock().unwrap();
-                if let Some(time) = lock.get(&mod_name) {
-                    if time.elapsed().as_secs() < 60 {
-                        let _ = app_handle.emit(
-                            "terminal-output",
-                            format!("[AI] Skipping {} (On 60s Hold due to Rate Limit)", mod_name),
-                        );
-                        continue;
-                    } else {
-                        lock.remove(&mod_name);
-                    }
-                }
+        {
+            let mut limits = get_rate_limited_models().lock().unwrap();
+            if limits.get(&model).is_some_and(|time| time.elapsed().as_secs() < 60) {
+                let error = format!("Model {model} is rate-limited. Please wait a minute and retry.");
+                let _ = app_handle.emit("ai-chat-error", &error);
+                let _ = app_handle.emit("terminal-output", error);
+                return;
             }
-
-            let _ = app_handle.emit("ai-active-model", badge.clone());
-            let _ = app_handle.emit(
-                "terminal-output",
-                format!("[AI] Calling {} (Model: {})", url, mod_name),
-            );
-
-            let is_g = prov == "google";
-            let current_is_openrouter = prov == "openrouter";
-            let provider_messages = if crate::ai::privacy::permitted(&url) {
-                messages.clone()
-            } else { crate::ai::privacy::remote_history(&messages) };
-
-            // FIX: Arc::clone is a refcount bump — zero allocation.
-            let result = if is_g {
-                run_google_conversation_loop(
-                    &app_handle, &key, &mod_name, provider_messages,
-                    &mut project_path, Arc::clone(&message_id), &mut no_workspace,
-                    &dynamic_system_prompt,
-                ).await
-            } else {
-                run_conversation_loop(
-                    &app_handle, &key, &mod_name, &url, provider_messages,
-                    &mut project_path, current_is_openrouter, Arc::clone(&message_id), &mut no_workspace,
-                    &dynamic_system_prompt,
-                ).await
-            };
-
-            match result {
-                Ok(_) => return,
-                Err(e) => {
-                    let err_msg_str = e.to_string();
-                    let err_lower = err_msg_str.to_lowercase();
-                    if err_lower.contains("429")
-                        || err_lower.contains("quota")
-                        || err_lower.contains("rate limit")
-                        || err_lower.contains("too many requests")
-                        || err_lower.contains("overloaded")
-                        || err_lower.contains("502")
-                        || err_lower.contains("503")
-                        || err_lower.contains("unavailable")
-                        || err_lower.contains("provider error")
-                        || err_lower.contains("404")
-                        || err_lower.contains("not found")
-                    {
-                        let _ = app_handle.emit(
-                            "terminal-output",
-                            format!("[AI LIMIT] {} failed ({}), downgrading...", mod_name, err_msg_str),
-                        );
-                        get_rate_limited_models()
-                            .lock()
-                            .unwrap()
-                            .insert(mod_name.clone(), Instant::now());
-                        final_error = err_msg_str;
-                        continue;
-                    } else if err_msg_str.contains("stopped by user") {
-                        // The watchdog emits ai-chat-done; just end quietly.
-                        return;
-                    } else {
-                        let _ = app_handle.emit("ai-chat-error", err_msg_str.clone());
-                        let _ = app_handle.emit("terminal-output", format!("[AI ERROR] {}", err_msg_str));
-                        return;
-                    }
-                }
-            }
+            limits.remove(&model);
         }
+        let _ = app_handle.emit("ai-active-model", badge);
+        let _ = app_handle.emit("terminal-output", format!("[AI] Calling {base_url} (Model: {model})"));
 
-        let _ = app_handle.emit(
-            "ai-chat-error",
-            format!(
-                "All free models are currently exhausted or on hold due to Rate Limits (429). \
-                 Please wait 1 minute, or switch to a Paid provider.\n\n(Last error: {})",
-                final_error
-            ),
-        );
-        let _ = app_handle.emit("terminal-output", "[AI FATAL] Exhausted all fallback models.");
+        let provider_messages = if crate::ai::privacy::permitted(&base_url) {
+            messages
+        } else {
+            crate::ai::privacy::remote_history(&messages)
+        };
+        let result = if provider == "google" {
+            run_google_conversation_loop(
+                &app_handle, &api_key, &model, provider_messages, &mut project_path,
+                Arc::clone(&message_id), &mut no_workspace, &dynamic_system_prompt,
+            ).await
+        } else {
+            run_conversation_loop(
+                &app_handle, &api_key, &model, &base_url, provider_messages,
+                &mut project_path, provider == "openrouter", Arc::clone(&message_id),
+                &mut no_workspace, &dynamic_system_prompt,
+            ).await
+        };
+
+        if let Err(error) = result {
+            if error.contains("stopped by user") {
+                return; // The watchdog emits completion after cancellation.
+            }
+            let lower = error.to_lowercase();
+            if ["429", "rate limit", "rate-limited", "too many requests"].iter()
+                .any(|marker| lower.contains(marker))
+            {
+                get_rate_limited_models().lock().unwrap().insert(model, Instant::now());
+            }
+            let _ = app_handle.emit("ai-chat-error", &error);
+            let _ = app_handle.emit("terminal-output", format!("[AI ERROR] {error}"));
+        }
     });
 
     // Watchdog: the stop flag was previously only polled between stream chunks, so Stop

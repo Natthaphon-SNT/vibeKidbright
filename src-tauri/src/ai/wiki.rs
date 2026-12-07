@@ -1,5 +1,8 @@
 //! Wiki requests use native networking and the current user's provider settings.
-use crate::ai::config::{get_secure_key, read_config};
+use crate::ai::config::{
+    get_secure_key, openrouter_model, read_config, DEFAULT_GOOGLE_MODEL,
+    DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_MODEL,
+};
 use serde_json::{json, Value};
 
 pub(crate) fn completion_url(base: &str) -> Result<String, String> {
@@ -30,27 +33,29 @@ pub async fn wiki_ai_request(system_prompt: String, user_prompt: String) -> Resu
     let request = if provider == "google" {
         let key = get_secure_key("vibekidbright-google", "google_api_key");
         if key.is_empty() { return Err("Configure your Google API key in Vibe Coder Settings first.".into()); }
-        let model = config["google_model"].as_str().unwrap_or("gemini-2.5-flash");
+        let model = config["google_model"].as_str().unwrap_or(DEFAULT_GOOGLE_MODEL);
         client.post(format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", urlencoding::encode(model)))
             .header("x-goog-api-key", key)
             .json(&json!({ "systemInstruction": { "parts": [{ "text": system_prompt }] },
                 "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }] }))
     } else {
         let (base, model, key) = match provider {
-            "openrouter" => ("https://openrouter.ai/api/v1", config["openrouter_model"].as_str().unwrap_or("google/gemini-2.5-flash:free"), get_secure_key("vibekidbright-openrouter", "openrouter_api_key")),
-            "openai" | "local" => (config["base_url"].as_str().unwrap_or("https://api.openai.com/v1"), config["model"].as_str().unwrap_or("gpt-4.1"), get_secure_key("vibekidbright-openai", "api_key")),
+            "openrouter" => ("https://openrouter.ai/api/v1", openrouter_model(config["openrouter_model"].as_str().unwrap_or(DEFAULT_OPENROUTER_MODEL)), get_secure_key("vibekidbright-openrouter", "openrouter_api_key")),
+            "openai" | "local" => (config["base_url"].as_str().unwrap_or("https://api.openai.com/v1"), config["model"].as_str().unwrap_or(if provider == "local" { "" } else { DEFAULT_OPENAI_MODEL }), get_secure_key("vibekidbright-openai", "api_key")),
             _ => return Err("Choose a supported AI provider in Settings.".into()),
         };
+        if model.trim().is_empty() { return Err("Choose a model in AI Provider Settings.".into()); }
         if provider != "local" && key.is_empty() { return Err("Configure your AI API key in Vibe Coder Settings first.".into()); }
         let request = client.post(completion_url(base)?).json(&json!({ "model": model,
             "messages": [{ "role": "system", "content": system_prompt }, { "role": "user", "content": user_prompt }] }));
-        if key.is_empty() || provider == "local" { request } else { request.bearer_auth(key) }
+        if key.is_empty() { request } else { request.bearer_auth(key) }
     };
     let response = request.send().await.map_err(|_| "Cannot reach your AI provider. Check the connection and provider settings.")?;
     if !response.status().is_success() { return Err(format!("AI provider returned HTTP {}. Check your key, model and quota.", response.status().as_u16())); }
     let data: Value = response.json().await.map_err(|_| "AI provider returned an invalid response.")?;
     let text = if provider == "google" {
         data["candidates"][0]["content"]["parts"].as_array().map(|parts| parts.iter()
+            .filter(|part| part["thought"] != true)
             .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
     } else { data["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string() };
     if text.trim().is_empty() { return Err("AI provider returned no article text. Try another request or model.".into()); }

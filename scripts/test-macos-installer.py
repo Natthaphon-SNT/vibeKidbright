@@ -50,7 +50,7 @@ def clean_environment(data):
     return env
 
 
-def verify_app(app, expected_version):
+def verify_app(app, expected_version, expected_icon=None):
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if info.get("CFBundleIdentifier") != "th.nectec.vibekidbright":
@@ -72,15 +72,23 @@ def verify_app(app, expected_version):
             if not dependency.startswith(("/System/Library/", "/usr/lib/", "@rpath/", "@loader_path/", "@executable_path/")):
                 raise ValueError("App depends on a library outside its bundle: " + dependency)
     resources = app / "Contents/Resources"
+    if expected_icon is not None:
+        icon_name = info.get("CFBundleIconFile", "")
+        if not icon_name or Path(icon_name).name != icon_name:
+            raise ValueError("The application has no valid CFBundleIconFile.")
+        if not icon_name.endswith(".icns"):
+            icon_name += ".icns"
+        if (resources / icon_name).read_bytes() != expected_icon:
+            raise ValueError("The application icon differs from the project icon.")
     for relative in ("knowledge_base/support_scope.md", "embedding/manifest.json", "embedding/model.onnx"):
         if not (resources / relative).is_file():
             raise ValueError("Missing bundled resource: " + relative)
     return binary, architectures
 
 
-def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk_tools=None):
+def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk_tools=None, expected_icon=None):
     with tempfile.TemporaryDirectory(prefix="vibekidbright-macos-") as temporary:
-        scratch = Path(temporary)
+        scratch = Path(temporary).resolve()
         mount = scratch / "mounted image"
         mount.mkdir()
         mounted = False
@@ -88,6 +96,8 @@ def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk
             run(["/usr/bin/hdiutil", "verify", str(image)])
             run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(image)])
             mounted = True
+            if expected_icon is not None and (mount / ".VolumeIcon.icns").read_bytes() != expected_icon:
+                raise ValueError("The disk image volume icon differs from the project icon.")
             apps = list(mount.glob("*.app"))
             if len(apps) != 1 or apps[0].is_symlink():
                 raise ValueError("Expected exactly one app bundle in the DMG.")
@@ -99,15 +109,16 @@ def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk
             if mounted:
                 run(["/usr/bin/hdiutil", "detach", str(mount)])
         # Execute only the copied app, after the source image is unmounted.
-        binary, architectures = verify_app(installed, expected_version)
+        binary, architectures = verify_app(installed, expected_version, expected_icon)
         working = scratch / "unrelated working directory"
         data = scratch / "fresh user data"
         working.mkdir()
         data.mkdir()
         env = clean_environment(data)
+        native_env = dict(env, HOME=str(Path.home()))
         native_report = scratch / "native-self-check.json"
         result = subprocess.run([str(binary), "--self-check", str(native_report), str(data)],
-                                cwd=working, env=env, capture_output=True, text=True, timeout=180)
+                                cwd=working, env=native_env, capture_output=True, text=True, timeout=180)
         if not native_report.is_file():
             raise ValueError(f"App self-check produced no report (exit {result.returncode}): {result.stderr[-4000:]}")
         record = json.loads(native_report.read_text(encoding="utf-8"))
@@ -135,7 +146,7 @@ def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk
         # separate manual check and is not certified by a live process alone.
         gui_log = report_path.with_suffix(".gui.log")
         with gui_log.open("w", encoding="utf-8") as log:
-            child = subprocess.Popen([str(binary)], cwd=working, env=env, stdout=log, stderr=log)
+            child = subprocess.Popen([str(binary)], cwd=working, env=native_env, stdout=log, stderr=log)
             try:
                 try:
                     child.wait(timeout=12)
@@ -159,6 +170,8 @@ def probe(image, report_path, expected_version, expected_arch, sdk_idf=None, sdk
                            "developer_paths_removed_from_environment": True, "http_proxy_closed": True,
                            "os_firewall_isolation": False, "fresh_virtual_machine": False,
                        }})
+        if expected_icon is not None:
+            record["app_and_dmg_volume_icon_verified"] = True
         return record
 
 
@@ -170,6 +183,7 @@ def main():
     parser.add_argument("--expected-arch", required=True, choices=("aarch64", "x86_64"))
     parser.add_argument("--sdk-idf", type=Path)
     parser.add_argument("--sdk-tools", type=Path)
+    parser.add_argument("--expected-icon", type=Path)
     args = parser.parse_args()
     report_path = args.report.resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -183,7 +197,8 @@ def main():
         if host != args.expected_arch:
             raise ValueError("Runner architecture does not match --expected-arch.")
         image, digest = verify_checksum(args.installer_directory.resolve())
-        record.update(probe(image, report_path, args.expected_version, args.expected_arch, args.sdk_idf, args.sdk_tools))
+        record.update(probe(image, report_path, args.expected_version, args.expected_arch, args.sdk_idf, args.sdk_tools,
+                            args.expected_icon.read_bytes() if args.expected_icon else None))
         record.update({"status": "passed", "installer": image.name, "sha256": digest})
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         record["error"] = str(error)

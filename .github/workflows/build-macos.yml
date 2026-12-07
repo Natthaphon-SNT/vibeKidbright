@@ -108,7 +108,7 @@ jobs:
       # ─── Run Frontend Unit Tests (vitest) ────────────────────────────────────
       - name: Run frontend unit tests
         working-directory: main_repo
-        run: npm test
+        run: npm test -- --maxWorkers=2
 
       # ─── Run Rust Unit Tests ──────────────────────────────────────────────────
       - name: Run Rust tests (library, binaries and examples on runner host)
@@ -258,6 +258,7 @@ jobs:
           --report verification/macos-installation-check-${{ matrix.arch }}.json
           --expected-version '${{ needs.build.outputs.version }}'
           --expected-arch '${{ matrix.arch }}'
+          --expected-icon src-tauri/icons/icon.icns
           --sdk-idf "$HOME/esp/esp-idf-v5.5.1"
           --sdk-tools "$HOME/.vibekidbright/.espressif"
 

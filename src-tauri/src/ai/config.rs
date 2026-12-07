@@ -4,6 +4,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::io::Write;
 
+pub(crate) const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
+pub(crate) const DEFAULT_GOOGLE_MODEL: &str = "gemini-4-hydrogen";
+pub(crate) const DEFAULT_OPENROUTER_MODEL: &str = "openrouter/free";
+
+pub(crate) fn openrouter_model(model: &str) -> &str {
+    match model {
+        "free" | "auto-free" | "google/gemini-2.5-flash:free" | "google/gemini-2.5-flash-lite:free" => DEFAULT_OPENROUTER_MODEL,
+        _ => model,
+    }
+}
+
+#[tauri::command]
+pub async fn list_local_ai_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
+    let base_url = if base_url.contains("://") { base_url } else { format!("http://{base_url}") };
+    let completion = super::wiki::completion_url(&base_url)?;
+    let base = completion.strip_suffix("/chat/completions").ok_or("Invalid model endpoint.")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().map_err(|error| error.to_string())?;
+    let mut request = client.get(format!("{base}/models"));
+    if !api_key.is_empty() {
+        request = request.bearer_auth(api_key);
+    }
+    let response = request.send().await.map_err(|_| "Cannot reach the local model server.")?;
+    if !response.status().is_success() {
+        return Err(format!("The model server returned HTTP {}.", response.status().as_u16()));
+    }
+    let data: Value = response.json().await.map_err(|_| "The model server returned invalid JSON.")?;
+    let entries = data["data"].as_array().ok_or("The server did not return a list of models.")?;
+    let mut models: Vec<String> = entries.iter().filter_map(|entry| entry["id"].as_str())
+        .filter(|id| !id.is_empty()).map(str::to_owned).collect();
+    models.sort();
+    models.dedup();
+    Ok(models)
+}
+
 static CONFIG_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 // Only the debug-only isolated desktop evaluation entry point can set this.
@@ -139,7 +176,9 @@ pub async fn set_api_key(key: String) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn get_model() -> Result<String, String> {
-    Ok(read_config()["model"].as_str().unwrap_or("gpt-4.1").to_string())
+    let config = read_config();
+    let default = if config["provider"] == "local" { "" } else { DEFAULT_OPENAI_MODEL };
+    Ok(config["model"].as_str().unwrap_or(default).to_string())
 }
 #[tauri::command]
 pub async fn set_model(model: String) -> Result<(), String> {
@@ -173,8 +212,8 @@ pub async fn set_openrouter_api_key(key: String) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn get_openrouter_model() -> Result<String, String> {
-    Ok(read_config()["openrouter_model"].as_str()
-        .unwrap_or("google/gemini-2.5-flash:free").to_string())
+    Ok(openrouter_model(read_config()["openrouter_model"].as_str()
+        .unwrap_or(DEFAULT_OPENROUTER_MODEL)).to_string())
 }
 #[tauri::command]
 pub async fn set_openrouter_model(model: String) -> Result<(), String> {
@@ -198,7 +237,7 @@ pub async fn set_google_api_key(key: String) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn get_google_model() -> Result<String, String> {
-    Ok(read_config()["google_model"].as_str().unwrap_or("gemini-2.5-flash").to_string())
+    Ok(read_config()["google_model"].as_str().unwrap_or(DEFAULT_GOOGLE_MODEL).to_string())
 }
 #[tauri::command]
 pub async fn set_google_model(model: String) -> Result<(), String> {

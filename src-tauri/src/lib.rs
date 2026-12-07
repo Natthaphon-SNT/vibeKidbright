@@ -130,6 +130,7 @@ fn run_context(context: tauri::Context<tauri::Wry>) {
             ai::config::get_search_api_key,
             ai::config::set_search_api_key,
             ai::config::get_openrouter_api_key,
+            ai::config::list_local_ai_models,
             ai::config::set_openrouter_api_key,
             ai::config::get_openrouter_model,
             ai::config::set_openrouter_model,
