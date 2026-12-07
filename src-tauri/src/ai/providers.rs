@@ -1020,11 +1020,11 @@ fn build_google_contents(messages: &[ChatMessage], previous_parts: &HashMap<Stri
                     .unwrap_or_else(|| obj["tool_call_id"].as_str().unwrap_or(""));
                 let response_obj = super::evidence::tool_data(func_name, &obj["content"]);
                 let mut response = json!({ "functionResponse": { "name": func_name, "response": response_obj } });
-                if let Some(id) = obj["__google_id__"].as_str() {
+                if let Some(id) = obj.get("__google_id__").and_then(Value::as_str) {
                     response["functionResponse"]["id"] = json!(id);
                 }
                 if let Some(parts) = contents.last_mut().and_then(|turn| {
-                    turn["parts"].as_array_mut().filter(|parts| parts.last()
+                    turn.get_mut("parts").and_then(Value::as_array_mut).filter(|parts| parts.last()
                         .is_some_and(|part| part.get("functionResponse").is_some()))
                 }) {
                     parts.push(response);
