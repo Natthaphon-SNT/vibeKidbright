@@ -20,7 +20,7 @@ jobs:
       - name: Install Linux prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libudev-dev libdbus-1-dev gnome-keyring dbus-x11 xvfb xauth xdotool
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libudev-dev libdbus-1-dev gnome-keyring libsecret-tools dbus-x11 xvfb xauth xdotool
 
       - uses: actions/setup-node@v4
         with:
@@ -60,9 +60,14 @@ jobs:
             HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/home/data" XDG_CONFIG_HOME="$scratch/home/config" \
             HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
             timeout 150s dbus-run-session -- xvfb-run -a bash -euo pipefail -c '
-              gnome-keyring-daemon --start --components=secrets >/dev/null
-              printf "temporary-ci-keyring\n" | gnome-keyring-daemon --unlock >/dev/null
-              /usr/bin/vibe-kidbright --self-check "$1" "$2/probe"
+              printf "%s" temporary-ci-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              printf "%s" temporary-ci-value | timeout 10s secret-tool store --label="CI Keyring Probe" application vibe-kidbright-ci
+              test "$(secret-tool lookup application vibe-kidbright-ci)" = temporary-ci-value
+              secret-tool clear application vibe-kidbright-ci
+              if ! /usr/bin/vibe-kidbright --self-check "$1" "$2/probe"; then
+                test ! -f "$1" || cat "$1"
+                exit 1
+              fi
               /usr/bin/vibe-kidbright > "$2/startup.log" 2>&1 &
               app_pid=$!
               trap "kill $app_pid 2>/dev/null || true; cat \"$2/startup.log\"" EXIT
