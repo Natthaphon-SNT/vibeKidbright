@@ -1,4 +1,4 @@
-﻿LangString addOrReinstall ${LANG_THAI} "ติดตั้งส่วนประกอบเพิ่มหรือติดตั้งใหม่"
+LangString addOrReinstall ${LANG_THAI} "ติดตั้งส่วนประกอบเพิ่มหรือติดตั้งใหม่"
 LangString alreadyInstalled ${LANG_THAI} "ติดตั้งแล้ว"
 LangString alreadyInstalledLong ${LANG_THAI} "ติดตั้ง ${PRODUCTNAME} ${VERSION} อยู่แล้ว เลือกสิ่งที่ต้องการทำ จากนั้นกดถัดไป"
 LangString appRunning ${LANG_THAI} "{{product_name}} กำลังเปิดอยู่ กรุณาปิดโปรแกรมแล้วลองใหม่"
