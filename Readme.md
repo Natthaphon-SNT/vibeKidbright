@@ -45,13 +45,13 @@
 
 ## ติดตั้งและเริ่มใช้งาน
 
-ชุดติดตั้ง Windows x64 รุ่น 3.7.4 ชื่อ `VibeKidbright IDE_3.7.4_x64-setup.exe` สามารถคัดลอกผ่าน USB หรือช่องทางแจกจ่ายของโรงเรียนไปทดสอบติดตั้งได้ ผู้ใช้ปลายทางไม่ต้อง clone repository หรือติดต่อเครื่องผู้พัฒนา รุ่นนี้ยังไม่ได้ publish
+ดาวน์โหลดชุดติดตั้ง Windows x64 และ macOS จาก [GitHub Releases](https://github.com/Natthaphon-SNT/vibeKidbright/releases) ชุดติดตั้ง Windows ถ่ายโอนผ่าน USB หรือช่องทางแจกจ่ายของโรงเรียนได้
 
 สำหรับ **macOS (Apple Silicon และ Intel)** มีเส้นทางสร้าง Universal `.dmg` พร้อม checksum และตรวจการติดตั้งบน runner ทั้งสองสถาปัตยกรรม ดาวน์โหลดจาก Actions artifact หลัง installation jobs ผ่าน หรือจาก Release เมื่อผู้ดูแล publish แล้ว ดู [คู่มือติดตั้ง macOS และตั้งค่า ESP-IDF](docs/macos-installer-setup.md) บนเครื่อง Mac ของผู้พัฒนาสร้างได้ด้วย `npm run build:macos` การแก้ไขรอบนี้ยังต้องรัน workflow บน macOS ก่อนยืนยัน DMG ของซอร์สล่าสุด
 
 1. เปิดไฟล์ติดตั้ง แล้วเปิด vibeKidbright จาก shortcut
 2. ใช้ตัวแก้ไขโค้ด อ่าน Wiki หรือทดลองพื้นที่เรียนรู้ได้ทันที
-3. เมื่อต้องการ Build & Flash ให้เปิด **Setup / Repair ESP-IDF** และติดตั้ง toolchain บนเครื่องนั้น
+3. เมื่อต้องการ Build & Flash บน Windows x64 ให้เปิด **Setup / Repair ESP-IDF** แล้วเลือก **Install from Espressif** แอปติดตั้ง ESP-IDF 5.5.4 สำหรับ ESP32 โดยตรวจ SHA-256 และลายเซ็นของตัวติดตั้ง Espressif ก่อนรัน เลือก **Choose SDK folder** เพื่อระบุไดรฟ์หรือโฟลเดอร์พาธสั้นที่ไม่มีช่องว่าง ค่าเริ่มต้นใช้ไดรฟ์เดียวกับ IDE หากมี SDK อยู่แล้ว ให้เลือก **Manual Path** เพื่อใช้ชุดเดิม
 4. ตั้งค่า AI provider และ API key ของตนเองใน Vibe Coder Settings หรือเตรียม local provider พร้อมโมเดลเอง
 5. สร้างหรือเปิดโปรเจกต์ในโฟลเดอร์ที่เขียนได้ เลือกโปรไฟล์ที่รองรับและพอร์ตบอร์ด ตรวจโค้ด แล้วเลือก **Keep** ก่อน Build & Flash
 

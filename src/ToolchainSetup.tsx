@@ -81,7 +81,7 @@ export default function ToolchainSetup({
     const unlisten = listen<ToolchainProgress>("toolchain-progress", (event) => {
       const p = event.payload;
       setProgress(p);
-      setLogs((prev) => [...prev, `[${p.stage.toUpperCase()}] ${p.message}`]);
+      setLogs((prev) => [...prev.slice(-99), `[${p.stage.toUpperCase()}] ${p.message}`]);
 
       if (p.stage === "done") {
         setTimeout(() => onReady(), 800); // brief pause to show 100%
@@ -139,6 +139,7 @@ export default function ToolchainSetup({
       setErrorMsg(msg);
       setLogs((prev) => [...prev, `[ERROR] ${msg}`]);
       setProgress({ stage: "error", percent: 0, message: msg });
+    } finally {
       setIsDownloading(false);
     }
   };
@@ -246,7 +247,7 @@ export default function ToolchainSetup({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: "11px", fontWeight: 700, color: isError ? "#f87171" : "#93c5fd", letterSpacing: "0.3px", textTransform: "uppercase" }}>
               {isDownloading
-                ? progress.stage === "extracting" ? "Extracting..." : "Downloading..."
+                ? progress.stage === "extracting" ? "Installing..." : "Downloading..."
                 : isError ? "Setup Error"
                 : isReady ? "Toolchain Ready!"
                 : "Toolchain not installed"}
@@ -766,7 +767,7 @@ export default function ToolchainSetup({
         {/* Download info note */}
         {!macOS && !isDownloading && !isReady && (
           <p style={{ textAlign: "center", marginTop: "16px", fontSize: "12px", color: "#334155" }}>
-            Download size: ~2.3 GB · Extracted to AppData · One-time only
+            Installs Espressif ESP-IDF on the IDE's drive. Use Setup / Repair ESP-IDF to choose another folder.
           </p>
         )}
 

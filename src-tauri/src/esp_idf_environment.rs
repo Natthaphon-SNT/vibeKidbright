@@ -63,6 +63,13 @@ fn python_matching(
         .collect();
     environments.sort();
     environments.reverse();
+    if windows && !version.is_empty() && version.trim_start_matches('v').split('.').all(|part| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        // Espressif Installation Manager uses tools/python/vX.Y.Z/venv.
+        environments.push(tools.join("python")
+            .join(format!("v{}", version.trim_start_matches('v'))).join("venv"));
+    }
     for environment in environments {
         let candidates = if windows {
             vec![environment.join("Scripts/python.exe")]

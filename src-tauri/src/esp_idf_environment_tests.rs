@@ -17,6 +17,24 @@ fn executable(path: &Path, architecture: &str) {
     }
 }
 
+#[test]
+fn windows_sdk_accepts_the_matching_espressif_installation_manager_venv() {
+    let root = tempfile::tempdir().unwrap();
+    let idf = root.path().join("esp-idf");
+    std::fs::create_dir(&idf).unwrap();
+    std::fs::write(idf.join("version.txt"), "v5.5.4").unwrap();
+    let tools = root.path().join("tools");
+    let other = tools.join("python/v5.5.3/venv/Scripts/python.exe");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, b"fixture").unwrap();
+    assert!(python(&idf, &tools, true).is_err());
+    let venv = tools.join("python/v5.5.4/venv");
+    let matching = venv.join("Scripts/python.exe");
+    std::fs::create_dir_all(matching.parent().unwrap()).unwrap();
+    std::fs::write(&matching, b"fixture").unwrap();
+    assert_eq!(python(&idf, &tools, true).unwrap(), (matching, venv));
+}
+
 fn native_sdk(root: &Path, architecture: &str) -> (PathBuf, PathBuf) {
     let idf = root.join("esp-idf");
     let tools = root.join(".espressif");

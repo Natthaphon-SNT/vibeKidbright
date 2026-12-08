@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[path = "windows_sdk.rs"]
+mod windows_sdk;
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const SENTINEL_FILE: &str = ".toolchain_ready";
@@ -165,8 +169,30 @@ pub async fn check_toolchain(app_handle: AppHandle) -> Result<serde_json::Value,
 pub async fn download_toolchain(
     app_handle: AppHandle,
     url: Option<String>,
+    destination: Option<String>,
 ) -> Result<String, String> {
     let _install_guard = try_acquire_install(install_flag())?;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if url.is_none() {
+        cancel_flag().store(false, Ordering::SeqCst);
+        let cancel = cancel_flag();
+        let _cancel_on_drop = crate::sdk_process::CancelOnDrop(cancel.clone());
+        let app = app_handle.clone();
+        let worker_cancel = cancel.clone();
+        let (idf, tools) = tokio::task::spawn_blocking(move || {
+            windows_sdk::install(&app, destination.as_deref(), worker_cancel)
+        }).await.map_err(|e| format!("Espressif installer worker failed: {e}"))??;
+        emit_progress(&app_handle, "verifying", 95, "Checking the new ESP-IDF environment...");
+        if cancel.load(Ordering::SeqCst) { return Err("ESP-IDF installation cancelled before activation.".into()); }
+        let result = crate::esp_idf::set_idf_custom_paths(
+            idf.to_string_lossy().into_owned(), tools.to_string_lossy().into_owned(),
+        ).await?;
+        emit_progress(&app_handle, "done", 100, "ESP-IDF 5.5.4 is ready for KidBright32.");
+        return Ok(result);
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    let _ = destination;
 
     // Resolve trust before touching AppData, making requests or accepting a ZIP.
     let parts = Manifest::parse(crate::toolchain_integrity::MANIFEST)?.plan(

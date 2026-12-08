@@ -492,6 +492,7 @@ function App({
   const sidebarProjectRef = useRef("");
   const [openFolders, setOpenFolders] = useState<Set<string>>(new Set());
   const [showSetupModal, setShowSetupModal] = useState(false);
+  const [sdkDestination, setSdkDestination] = useState<string | null>(null);
   const [customIdfPath, setCustomIdfPath] = useState("");
   const [customToolsPath, setCustomToolsPath] = useState("");
   const [isSavingPaths, setIsSavingPaths] = useState(false);
@@ -1240,45 +1241,34 @@ function App({
     });
   };
 
-  /** ดาวน์โหลด toolchain จาก GitHub Release (tags: framework, toolchain) */
-  const handleAutoInstallGithub = async () => {
+  const handleAutoInstallSdk = async () => {
     if (isSettingUpEspIdf) return;
 
     setIsSettingUpEspIdf(true);
-    setEspIdfSetupNote("⬇️ Connecting to GitHub Release...");
-    setStatus("Downloading toolchain from GitHub...");
-    addLog("🚀 Starting GitHub toolchain download (frameworks + tools)...");
+    setEspIdfSetupNote("Connecting to Espressif Installation Manager...");
+    setStatus("Installing ESP-IDF from Espressif...");
+    addLog("Starting Espressif ESP-IDF 5.5.4 setup for KidBright32.");
 
     // Subscribe to toolchain-progress events แสดงใน terminal
-    const unlisten = await listen<{ stage: string; percent: number; message: string }>(
-      "toolchain-progress",
-      (event) => {
-        const { stage, percent, message } = event.payload;
-        addLog(`[${stage.toUpperCase()}] ${percent}% — ${message}`);
-        setEspIdfSetupNote(`${percent}% — ${message}`);
-
-        if (stage === "done") {
-          setStatus("✅ Toolchain Ready");
-          setEspIdfSetupNote("Toolchain installed successfully!");
-          setIsSettingUpEspIdf(false);
-        } else if (stage === "error" || stage === "cancelled") {
-          setStatus("❌ Installation Failed");
-          setIsSettingUpEspIdf(false);
-        }
-      }
-    );
-
+    let unlisten: (() => void) | undefined;
     try {
-      const result = await invoke("download_toolchain", { url: null });
+      unlisten = await listen<{ stage: string; percent: number; message: string }>(
+        "toolchain-progress", ({ payload: { stage, percent, message } }) => {
+          addLog(`[${stage.toUpperCase()}] ${percent}% — ${message}`);
+          setEspIdfSetupNote(`${percent}% — ${message}`);
+        },
+      );
+      const result = await invoke("download_toolchain", { url: null, destination: sdkDestination });
       addLog(`✅ ${result}`);
       await checkEnvironment();
+      onRefreshToolchain?.();
     } catch (err) {
-      addLog(`❌ GitHub toolchain download failed: ${err}`);
+      addLog(`❌ Espressif toolchain setup failed: ${err}`);
       setStatus("❌ Installation Failed");
       setEspIdfSetupNote(`Failed: ${err}`);
-      setIsSettingUpEspIdf(false);
     } finally {
-      unlisten();
+      unlisten?.();
+      setIsSettingUpEspIdf(false);
     }
   };
 
@@ -2446,18 +2436,26 @@ function App({
               onRefreshToolchain?.();
             }} /> : <div className="bg-neutral-900/60 border border-neutral-700 rounded-lg p-4 mb-5">
               <div className="flex items-center gap-2 mb-2">
-                <span className="text-red-400 text-sm font-bold">⬇ Auto Install</span>
-                <span className="text-[10px] text-neutral-500 bg-neutral-700 px-1.5 py-0.5 rounded">GitHub Release (~2.28 GB)</span>
+                <span className="text-red-400 text-sm font-bold">Install ESP-IDF 5.5.4</span>
+                <span className="text-[10px] text-neutral-400 bg-neutral-700 px-1.5 py-0.5 rounded">Espressif · ESP32</span>
               </div>
               <p className="text-[11px] text-neutral-500 mb-3">
-                การติดตั้งจะตรวจ SHA-256 กับ trusted manifest ก่อนแตกไฟล์และเปิดใช้ ขณะนี้ frameworks.zip และ tools.zip ยัง unverified จึงปิดการติดตั้งไว้ โดยรักษา toolchain เดิม
+                แอปตรวจ SHA-256 และลายเซ็น Windows ของตัวติดตั้ง Espressif ก่อนรัน และเก็บ SDK กับคอมไพเลอร์ในโฟลเดอร์ที่เลือก
               </p>
+              <div className="mb-3 flex items-center gap-2 text-xs text-neutral-300">
+                <span className="flex-1 break-all">{sdkDestination ?? "Default: same drive as the IDE"}</span>
+                <button type="button" disabled={isSettingUpEspIdf} className="rounded px-2 py-1 bg-neutral-700"
+                  onClick={async () => {
+                    const folder = await invoke<string | null>("pick_directory").catch(() => null);
+                    if (folder) setSdkDestination(folder);
+                  }}>Choose SDK folder</button>
+              </div>
               <button
-                onClick={() => { setShowSetupModal(false); handleAutoInstallGithub(); }}
+                onClick={() => { setShowSetupModal(false); void handleAutoInstallSdk(); }}
                 disabled={isSettingUpEspIdf}
                 className="w-full py-2 bg-red-600 hover:bg-red-500 text-sm font-bold text-white rounded-lg transition-all active:scale-95 shadow-lg shadow-red-500/20"
               >
-                {isSettingUpEspIdf ? "⏳ Downloading from GitHub..." : "⬇️ Start Auto Install (GitHub)"}
+                {isSettingUpEspIdf ? "Installing ESP-IDF…" : "Install from Espressif"}
               </button>
             </div>}
 
