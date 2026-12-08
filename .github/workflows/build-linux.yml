@@ -1,0 +1,112 @@
+name: Build Linux Installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libudev-dev libdbus-1-dev gnome-keyring dbus-x11 xvfb xauth xdotool
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+      - run: npm test -- --maxWorkers=2
+      - run: npm run prepare:runtime -- --download
+
+      - name: Build the Ubuntu amd64 package
+        run: npm run tauri -- build --bundles deb --ci
+
+      - name: Install and test the bundled application
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(src-tauri/target/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          test "$(dpkg-deb -f "${packages[0]}" Architecture)" = amd64
+          package_name="$(dpkg-deb -f "${packages[0]}" Package)"
+          sudo apt-get install -y "./${packages[0]}"
+          dpkg -L "$package_name" | grep -E '/applications/[^/]+\.desktop$'
+          dpkg -L "$package_name" | grep -E '/icons/hicolor/.+\.png$'
+          mkdir -p verification
+          report="$PWD/verification/linux-installation-check-amd64.json"
+          scratch="$(mktemp -d)"
+          mkdir -p "$scratch/home" "$scratch/runtime" "$scratch/probe"
+          chmod 700 "$scratch/runtime"
+          cd "$scratch"
+          env -u IDF_PATH -u IDF_TOOLS_PATH -u VIBEKIDBRIGHT_IDF_PATH -u VIBEKIDBRIGHT_TOOLS_PATH -u CARGO_HOME -u RUSTUP_HOME \
+            HOME="$scratch/home" XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/home/data" XDG_CONFIG_HOME="$scratch/home/config" \
+            HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+            timeout 150s dbus-run-session -- xvfb-run -a bash -euo pipefail -c '
+              gnome-keyring-daemon --start --components=secrets >/dev/null
+              printf "temporary-ci-keyring\n" | gnome-keyring-daemon --unlock >/dev/null
+              /usr/bin/vibe-kidbright --self-check "$1" "$2/probe"
+              /usr/bin/vibe-kidbright > "$2/startup.log" 2>&1 &
+              app_pid=$!
+              trap "kill $app_pid 2>/dev/null || true; cat \"$2/startup.log\"" EXIT
+              timeout 30s xdotool search --sync --onlyvisible --pid "$app_pid" --name "vibeKidbright IDE"
+              kill -0 "$app_pid"
+            ' bash "$report" "$scratch"
+          python3 - "$report" <<'PY'
+          import json, sys
+          from pathlib import Path
+          report = Path(sys.argv[1])
+          data = json.loads(report.read_text())
+          data["package_installed"] = True
+          data["gui_window_opened"] = True
+          report.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+
+      - name: Prepare release files
+        id: release_info
+        run: |
+          version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          mkdir -p installer
+          cp src-tauri/target/release/bundle/deb/*.deb "installer/VibeKidbright-IDE_${version}_amd64.deb"
+          (cd installer && sha256sum -- *.deb > SHA256SUMS-linux.txt)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux installer and verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: Linux-installation-amd64
+          path: |
+            installer/
+            verification/
+          if-no-files-found: error
+
+      - name: Add verified assets to the release draft
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_info.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          draft: true
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            installer/*.deb
+            installer/SHA256SUMS-linux.txt
+            verification/linux-installation-check-amd64.json

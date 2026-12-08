@@ -33,6 +33,9 @@ fn review_restart_probe(data: &Path) -> Result<(), String> {
 }
 
 pub fn self_check(resources: &Path, data: &Path) -> Result<Value, String> {
+    if !resources.join("LICENSE").is_file() {
+        return Err("The packaged project license is missing.".into());
+    }
     let knowledge = data.join("knowledge_base");
     let copied = crate::ai_chat::copy_bundled_knowledge(&resources.join("knowledge_base"), &knowledge)?;
     if copied < 10 || !knowledge.join("support_scope.md").is_file() {

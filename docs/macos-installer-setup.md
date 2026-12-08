@@ -6,27 +6,23 @@
 
 ## ดาวน์โหลดและติดตั้ง
 
-1. เปิด [Build macOS Installer](https://github.com/Natthaphon-SNT/vibeKidbright/actions/workflows/build-macos.yml)
-   แล้วเลือก run ของเวอร์ชัน/commit ที่ต้องการ ถ้ายังไม่มี run ของซอร์สล่าสุด
-   ผู้ดูแลต้องนำการแก้ไขขึ้น repository และกด **Run workflow** หรือ push เข้า `main` ก่อน
-2. รอให้ job **Install and launch (aarch64)** และ **Install and launch (x86_64)** ผ่าน
-   แล้วดาวน์โหลด artifact `vibeKidbright-macOS-<version>-universal` จากท้ายหน้า run
-   GitHub อาจให้ลงชื่อเข้าใช้เพื่อดาวน์โหลด artifact; artifact เก็บไว้ 30 วัน
-3. แตก ZIP จะได้ `VibeKidbright-IDE_<version>_universal.dmg` และ `SHA256SUMS-macos.txt`
-   เปิด Terminal ในโฟลเดอร์นั้นเพื่อตรวจไฟล์:
+1. เปิด [GitHub Releases รุ่นล่าสุด](https://github.com/Natthaphon-SNT/vibeKidbright/releases/latest)
+   แล้วดาวน์โหลด `VibeKidbright-IDE_<version>_universal.dmg` กับ `SHA256SUMS-macos.txt`
+   จาก Assets โดยไม่ต้องมีบัญชี GitHub
+2. เปิด Terminal ในโฟลเดอร์ที่ดาวน์โหลด แล้วตรวจไฟล์:
 
    ```sh
    shasum -a 256 -c SHA256SUMS-macos.txt
    ```
 
-4. เปิด DMG แล้วลาก **VibeKidbright IDE.app** ไปไว้ใน **Applications**
-5. Eject ดิสก์ติดตั้ง แล้วเปิดแอปจาก Applications
-6. ตั้งค่า AI provider และ API key ของตัวเองเมื่อต้องการใช้ผู้ช่วย AI
+3. เปิด DMG แล้วลาก **VibeKidbright IDE.app** ไปไว้ใน **Applications**
+   หากไม่มีสิทธิ์เขียน Applications กลาง ให้ลากไปไว้ใน `~/Applications` ของบัญชีตนเอง
+4. Eject ดิสก์ติดตั้ง แล้วเปิดแอปจาก Applications
+5. ตั้งค่า AI provider และ API key ของตัวเองเมื่อต้องการใช้ผู้ช่วย AI
 
-Workflow แนบ DMG, checksum และผลตรวจทั้งสองสถาปัตยกรรมเข้ากับ **Draft Release**
-หลังทดสอบผ่านทั้งคู่ ผู้ดูแลต้องตรวจแล้ว Publish release เพื่อให้ผู้ใช้ทั่วไปดาวน์โหลด
-จาก [Releases](https://github.com/Natthaphon-SNT/vibeKidbright/releases) ได้
-การมี artifact จาก build job อย่างเดียวยังไม่แปลว่า installation jobs ผ่านแล้ว
+ไฟล์ `macos-installation-check-aarch64.json` และ `macos-installation-check-x86_64.json`
+ใน Assets บันทึกผลตรวจการติดตั้งและการทดสอบแต่ละสถาปัตยกรรม
+ดู [คู่มือติดตั้งสำหรับผู้ใช้ทั่วไป](install.md) สำหรับ Windows และ Ubuntu ด้วย
 
 ### ถ้า macOS แจ้งว่าไม่สามารถตรวจสอบผู้พัฒนา
 

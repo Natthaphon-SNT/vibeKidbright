@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["libdbus-1-3", "libudev1", "libssl3t64"],
+        "recommends": ["gnome-keyring", "xdg-desktop-portal-gtk"]
+      }
+    }
+  }
+}

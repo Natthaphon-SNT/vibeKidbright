@@ -45,9 +45,9 @@
 
 ## ติดตั้งและเริ่มใช้งาน
 
-ดาวน์โหลดชุดติดตั้ง Windows x64 และ macOS จาก [GitHub Releases](https://github.com/Natthaphon-SNT/vibeKidbright/releases) ชุดติดตั้ง Windows ถ่ายโอนผ่าน USB หรือช่องทางแจกจ่ายของโรงเรียนได้
+**ดาวน์โหลดฟรีโดยไม่ต้องมีบัญชี GitHub** จาก [รุ่นล่าสุด](https://github.com/Natthaphon-SNT/vibeKidbright/releases/latest) เลือกไฟล์ `_x64-setup.exe` สำหรับ Windows x64, `_universal.dmg` สำหรับ macOS หรือ `_amd64.deb` สำหรับ Ubuntu 24.04 Desktop x64 ดู [คู่มือติดตั้งสำหรับผู้ใช้ทั่วไป](docs/install.md)
 
-สำหรับ **macOS (Apple Silicon และ Intel)** มีเส้นทางสร้าง Universal `.dmg` พร้อม checksum และตรวจการติดตั้งบน runner ทั้งสองสถาปัตยกรรม ดาวน์โหลดจาก Actions artifact หลัง installation jobs ผ่าน หรือจาก Release เมื่อผู้ดูแล publish แล้ว ดู [คู่มือติดตั้ง macOS และตั้งค่า ESP-IDF](docs/macos-installer-setup.md) บนเครื่อง Mac ของผู้พัฒนาสร้างได้ด้วย `npm run build:macos` การแก้ไขรอบนี้ยังต้องรัน workflow บน macOS ก่อนยืนยัน DMG ของซอร์สล่าสุด
+สำหรับ **macOS (Apple Silicon และ Intel)** ดาวน์โหลด Universal DMG, checksum และผลทดสอบทั้งสองสถาปัตยกรรมจาก Release ดู [คู่มือติดตั้ง macOS และตั้งค่า ESP-IDF](docs/macos-installer-setup.md) สำหรับผู้พัฒนา ใช้ `npm run build:macos` บนเครื่อง Mac
 
 1. เปิดไฟล์ติดตั้ง แล้วเปิด vibeKidbright จาก shortcut
 2. ใช้ตัวแก้ไขโค้ด อ่าน Wiki หรือทดลองพื้นที่เรียนรู้ได้ทันที
@@ -174,7 +174,7 @@ python scripts/test-standalone-install.py --installed-directory <directory> --re
 
 ## การเผยแพร่
 
-Workflow Windows/macOS ทำงานเมื่อ push เข้า `main` หรือสั่ง `workflow_dispatch` และตั้ง GitHub Release เป็น **draft** ต้องตรวจผล CI, เลขเวอร์ชัน, artifact และสถานะการลงลายเซ็นก่อนเผยแพร่ให้ผู้ใช้
+Workflow Windows, macOS และ Linux ทำงานเมื่อ push เข้า `main` หรือสั่ง `workflow_dispatch` และตั้ง GitHub Release เป็น **draft** ต้องตรวจผล CI, เลขเวอร์ชัน, artifact และสถานะการลงลายเซ็นก่อนเผยแพร่ให้ผู้ใช้
 
 รัน `npm run check:public` และ `npm run check:bundle` ก่อนเผยแพร่ รวมไฟล์ซอร์สใหม่ที่จำเป็นใน commit แต่ไม่แนบ API key, certificate, AppData, config ส่วนตัว หรือฐานข้อมูลของเครื่องพัฒนา ไฟล์โมเดลขนาดใหญ่และ runtime DLL เตรียมผ่าน build script ไม่ต้องนำเข้า Git การแจก installer ไม่ต้องแจก working directory ทั้งโฟลเดอร์
 

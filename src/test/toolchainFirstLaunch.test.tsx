@@ -55,6 +55,15 @@ describe("First launch without a toolchain", () => {
     expect(onReady).not.toHaveBeenCalled();
   });
 
+  it("routes Linux users to a native SDK without offering the Windows installer", async () => {
+    invokeMock.mockResolvedValue({ status: "not_installed", platform: "linux" });
+    await act(async () => { render(<ToolchainSetup mini onReady={vi.fn()} />); });
+    fireEvent.click(screen.getByText("Toolchain not installed"));
+    expect(screen.getByText(/ESP-IDF.*Linux/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Install Toolchain/ })).toBeNull();
+    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["check_toolchain"]);
+  });
+
   it("guides both Mac architectures to native SDK setup and rechecks instead of downloading the Windows ZIP", async () => {
     vi.useFakeTimers();
     const onReady = vi.fn();

@@ -68,6 +68,7 @@ export default function ToolchainSetup({
   // Mini widget state
   const [miniExpanded, setMiniExpanded] = useState(false);
   const [macOS, setMacOS] = useState(isMacOS);
+  const [linux, setLinux] = useState(false);
 
   // ── Scroll logs to bottom ────────────────────────────────────────────────
   useEffect(() => {
@@ -107,6 +108,7 @@ export default function ToolchainSetup({
       const status = (await invoke("check_toolchain")) as ToolchainStatus;
       setCheckDone(true);
       setMacOS(status.platform === "macos" || isMacOS());
+      setLinux(status.platform === "linux");
       if (status.status === "ready") {
         setErrorMsg("");
         // Toolchain มีอยู่แล้ว → ผ่านไฟเลย
@@ -338,7 +340,10 @@ export default function ToolchainSetup({
 
             {/* Retry button on error */}
             {macOS && !isReady && <MacosSdkSetup onRecheck={checkToolchain} />}
-            {!macOS && isError && !isDownloading && (
+            {linux && !isReady && (
+              <p className="text-xs text-slate-300">ติดตั้ง ESP-IDF สำหรับ Linux แล้วเลือกโฟลเดอร์ใน Setup / Repair ESP-IDF → Manual Path</p>
+            )}
+            {!macOS && !linux && isError && !isDownloading && (
               <button
                 onClick={() => { startDownload(); }}
                 style={{
@@ -353,7 +358,7 @@ export default function ToolchainSetup({
             )}
 
             {/* Start now button (before download starts) */}
-            {!macOS && !isDownloading && !isReady && !isError && checkDone && (
+            {!macOS && !linux && !isDownloading && !isReady && !isError && checkDone && (
               <button
                 onClick={() => { startDownload(); }}
                 disabled={!checkDone}
@@ -579,7 +584,7 @@ export default function ToolchainSetup({
         )}
 
         {/* Custom URL input (collapsed by default, only show before download) */}
-        {!isDownloading && !isReady && (
+        {!macOS && !linux && !isDownloading && !isReady && (
           <div style={{ marginBottom: "20px" }}>
             <button
               onClick={() => setShowUrlInput((v) => !v)}
@@ -707,7 +712,10 @@ export default function ToolchainSetup({
 
           {/* Not downloading, not ready → show install/countdown button */}
           {macOS && !isReady && <MacosSdkSetup onRecheck={checkToolchain} />}
-          {!macOS && !isDownloading && !isReady && (
+          {linux && !isReady && (
+            <p className="text-xs text-slate-300">ติดตั้ง ESP-IDF สำหรับ Linux แล้วเลือกโฟลเดอร์ใน Setup / Repair ESP-IDF → Manual Path</p>
+          )}
+          {!macOS && !linux && !isDownloading && !isReady && (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "8px" }}>
               <button
                 id="btn-start-download"
@@ -765,14 +773,14 @@ export default function ToolchainSetup({
         </div>
 
         {/* Download info note */}
-        {!macOS && !isDownloading && !isReady && (
+        {!macOS && !linux && !isDownloading && !isReady && (
           <p style={{ textAlign: "center", marginTop: "16px", fontSize: "12px", color: "#334155" }}>
             Installs Espressif ESP-IDF on the IDE's drive. Use Setup / Repair ESP-IDF to choose another folder.
           </p>
         )}
 
         {/* Repair Python Paths — shown when toolchain exists but Python might be broken */}
-        {!macOS && !isDownloading && (
+        {!macOS && !linux && !isDownloading && (
           <div style={{ marginTop: "12px", textAlign: "center" }}>
             <button
               id="btn-repair-paths"

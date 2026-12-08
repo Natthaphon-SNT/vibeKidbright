@@ -2434,7 +2434,11 @@ function App({
             {isMacOS() ? <MacosSdkSetup onRecheck={async () => {
               await checkEnvironment();
               onRefreshToolchain?.();
-            }} /> : <div className="bg-neutral-900/60 border border-neutral-700 rounded-lg p-4 mb-5">
+            }} /> : navigator.platform.startsWith("Linux") ? (
+              <p className="mb-5 text-xs text-neutral-300">
+                ติดตั้ง ESP-IDF สำหรับ Linux แล้วระบุโฟลเดอร์ ESP-IDF และ Tools ใน Manual Path ด้านบน
+              </p>
+            ) : <div className="bg-neutral-900/60 border border-neutral-700 rounded-lg p-4 mb-5">
               <div className="flex items-center gap-2 mb-2">
                 <span className="text-red-400 text-sm font-bold">Install ESP-IDF 5.5.4</span>
                 <span className="text-[10px] text-neutral-400 bg-neutral-700 px-1.5 py-0.5 rounded">Espressif · ESP32</span>
@@ -2443,7 +2447,7 @@ function App({
                 แอปตรวจ SHA-256 และลายเซ็น Windows ของตัวติดตั้ง Espressif ก่อนรัน และเก็บ SDK กับคอมไพเลอร์ในโฟลเดอร์ที่เลือก
               </p>
               <div className="mb-3 flex items-center gap-2 text-xs text-neutral-300">
-                <span className="flex-1 break-all">{sdkDestination ?? "Default: same drive as the IDE"}</span>
+                <span className="flex-1 break-all">{sdkDestination ?? "Default: writable folder on the IDE drive"}</span>
                 <button type="button" disabled={isSettingUpEspIdf} className="rounded px-2 py-1 bg-neutral-700"
                   onClick={async () => {
                     const folder = await invoke<string | null>("pick_directory").catch(() => null);

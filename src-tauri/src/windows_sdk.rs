@@ -17,13 +17,12 @@ const EIM_SHA256: &str = "abf5a39676016ca5ab06438424d5019732a08c7bddcde432945202
 const EIM_BYTES: u64 = 23_256_888;
 const IDF_VERSION: &str = "v5.5.4";
 
-fn install_parent(destination: Option<&str>) -> Result<PathBuf, String> {
-    let parent = match destination {
-        Some(path) => PathBuf::from(path),
-        None => std::env::current_exe().map_err(|e| e.to_string())?
-            .ancestors().last().ok_or("Cannot determine the app's installation drive.")?.to_owned(),
-    };
-    let parent = dunce::canonicalize(&parent).map_err(|e| format!("Cannot open SDK destination {}: {e}", parent.display()))?;
+fn install_parent(path: &Path) -> Result<PathBuf, String> {
+    let parent = dunce::canonicalize(path)
+        .map_err(|e| format!("Cannot open SDK destination {}: {e}", path.display()))?;
+    if !parent.is_dir() {
+        return Err(format!("The SDK destination is not a folder: {}", parent.display()));
+    }
     let local_drive = matches!(parent.components().next(),
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)));
     let text = parent.to_string_lossy();
@@ -35,6 +34,62 @@ fn install_parent(destination: Option<&str>) -> Result<PathBuf, String> {
         return Err("Choose a short folder on a local drive without spaces or non-ASCII characters, such as D:\\ or D:\\SDK.".into());
     }
     Ok(parent)
+}
+
+fn create_installation_dir(parent: &Path) -> Result<PathBuf, String> {
+    tempfile::Builder::new().prefix("VibeSDK-").rand_bytes(6).tempdir_in(parent)
+        .map(tempfile::TempDir::keep)
+        .map_err(|e| format!("Cannot create an SDK folder in {}: {e}. Choose a writable folder in Setup.", parent.display()))
+}
+
+fn default_destinations(executable: &Path, local_data: Option<PathBuf>) -> Vec<PathBuf> {
+    let Some(drive) = executable.ancestors().last() else {
+        return Vec::new();
+    };
+    let mut choices = Vec::new();
+    // The app directory and the drive root can both be read-only for a standard user.
+    if let Some(local) = local_data.filter(|path| path.starts_with(drive)) {
+        choices.push(local);
+    }
+    if let Some(app_directory) = executable.parent().filter(|path| *path != drive) {
+        choices.push(app_directory.to_owned());
+    }
+    choices.push(drive.to_owned());
+    choices
+}
+
+fn installation_dir(destination: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(path) = destination {
+        return create_installation_dir(&install_parent(Path::new(path))?);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let local = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().to_owned());
+    let drive = exe.ancestors().last().ok_or("Cannot determine the IDE's drive.")?;
+    for choice in default_destinations(&exe, local) {
+        if let Ok(parent) = install_parent(&choice) {
+            if parent.starts_with(drive) {
+                if let Ok(directory) = create_installation_dir(&parent) {
+                    return Ok(directory);
+                }
+            }
+        }
+    }
+    Err("The IDE's drive has no suitable writable SDK folder. Open Setup / Repair ESP-IDF and choose a short folder without spaces, such as D:\\SDK.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_sdk_prefers_the_users_folder_on_the_same_drive() {
+        let app = Path::new(r"C:\Users\user\AppData\Local\VibeKidbright IDE\vibe-kidbright.exe");
+        let local = PathBuf::from(r"C:\Users\user\AppData\Local");
+        assert_eq!(default_destinations(app, Some(local.clone()))[0], local);
+        let app = Path::new(r"D:\VibeKidbright IDE\vibe-kidbright.exe");
+        assert_eq!(default_destinations(app, Some(local)),
+            vec![PathBuf::from(r"D:\VibeKidbright IDE"), PathBuf::from("D:\\")]);
+    }
 }
 
 fn download_installer(path: &Path, cancel: &AtomicBool) -> Result<(), String> {
@@ -81,10 +136,7 @@ fn signed_installer(path: &Path, cancel: Arc<AtomicBool>) -> Result<fs::File, St
 pub(super) fn install(
     app: &AppHandle, destination: Option<&str>, cancel: Arc<AtomicBool>,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let parent = install_parent(destination)?;
-    let root = tempfile::Builder::new().prefix("VibeSDK-").rand_bytes(6).tempdir_in(&parent)
-        .map_err(|e| format!("Cannot create SDK folder on {}: {e}. Choose a writable destination in Setup.", parent.display()))?
-        .keep();
+    let root = installation_dir(destination)?;
     let temp = root.join("temp");
     let registry = root.join("registry");
     let tools = root.join("tools");

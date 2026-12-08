@@ -7,17 +7,17 @@
     "Historical reports and bundled copies are counted separately, not as additional implemented features."
   ],
   "summary": {
-    "documents": 130,
+    "documents": 131,
     "source_knowledge_documents": 25,
     "bundled_knowledge_documents": 25,
-    "code_fences": 576,
+    "code_fences": 577,
     "fences_by_language": {
       "c": 245,
       "cmake": 8,
       "cpp": 10,
       "json": 3,
       "mermaid": 8,
-      "powershell": 18,
+      "powershell": 19,
       "python": 12,
       "rust": 1,
       "sh": 14,
@@ -73,8 +73,8 @@
     {
       "path": "Readme.md",
       "category": "repository_document",
-      "bytes": 29603,
-      "sha256": "66a7f4aa358498d6a5b1d71e74d99ec5af9277d8fe6e0f8eddab696e9fac1956",
+      "bytes": 29363,
+      "sha256": "aff3a58607a7ade0d7beb4bb7b63192c84fd4dbbbe8b09da10faefa99f24a78e",
       "line_count": 188,
       "utf8_error": null,
       "replacement_character_lines": [],
@@ -2817,42 +2817,62 @@
       ]
     },
     {
-      "path": "docs/macos-installer-setup.md",
+      "path": "docs/install.md",
       "category": "repository_document",
-      "bytes": 14281,
-      "sha256": "305c5fc4ee85b6b827903a0b8562f3bd817370f119f44c6ceba7b6773e349688",
-      "line_count": 165,
+      "bytes": 6703,
+      "sha256": "4373a6cdfcbcf213681135674410d6888750783524be238b625bf23606f759a5",
+      "line_count": 37,
       "utf8_error": null,
       "replacement_character_lines": [],
       "unclosed_fence_line": null,
       "code_fences": [
         {
-          "start_line": 18,
-          "end_line": 20,
+          "start_line": 27,
+          "end_line": 29,
+          "language": "powershell",
+          "content_sha256": "5c040cfedd7ab701e847303e1b5503b0c2e8841eda90d51b0e3b6648b42f3d5c",
+          "lines": 1,
+          "validation": "document_snippet_not_independently_compiled"
+        }
+      ]
+    },
+    {
+      "path": "docs/macos-installer-setup.md",
+      "category": "repository_document",
+      "bytes": 13629,
+      "sha256": "108c1eac06669aa92c550f2d94691c618e72f3d822f1899beb900cea4f621fc2",
+      "line_count": 161,
+      "utf8_error": null,
+      "replacement_character_lines": [],
+      "unclosed_fence_line": null,
+      "code_fences": [
+        {
+          "start_line": 14,
+          "end_line": 16,
           "language": "sh",
           "content_sha256": "d3f035c52a0535cab791f0054276735352ba5adfdbd3214cabbaf43b058aba57",
           "lines": 1,
           "validation": "document_snippet_not_independently_compiled"
         },
         {
-          "start_line": 82,
-          "end_line": 87,
+          "start_line": 78,
+          "end_line": 83,
           "language": "sh",
           "content_sha256": "ed4056f00c25e6426cebc23b53985ce53ece63e740b534c237d1b3b7cbc14d28",
           "lines": 4,
           "validation": "document_snippet_not_independently_compiled"
         },
         {
-          "start_line": 95,
-          "end_line": 98,
+          "start_line": 91,
+          "end_line": 94,
           "language": "sh",
           "content_sha256": "367cf49554186e17003fbeddb909d6fba06cbe3c26becd33961d8f15aa2b44d7",
           "lines": 2,
           "validation": "document_snippet_not_independently_compiled"
         },
         {
-          "start_line": 102,
-          "end_line": 108,
+          "start_line": 98,
+          "end_line": 104,
           "language": "sh",
           "content_sha256": "c71db9f90ef0646c3c3adbae688b380c7143f061e24b9cd6317d4861ea107df3",
           "lines": 5,
