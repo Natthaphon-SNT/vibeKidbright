@@ -81,13 +81,27 @@ jobs:
               $certificates = Import-PfxCertificate -FilePath $certificateFile -CertStoreLocation Cert:\CurrentUser\My -Password $password
               $signer = @($certificates | Where-Object HasPrivateKey)
               if ($signer.Count -ne 1) { throw 'Expected one Windows signing certificate with a private key' }
-              $config = @{bundle=@{windows=@{
-                certificateThumbprint=$signer[0].Thumbprint
-                digestAlgorithm='sha256'
-                timestampUrl='http://timestamp.digicert.com'
-                tsp=$true
-              }}}
               "VIBE_SIGNING_THUMBPRINT=$($signer[0].Thumbprint)" >> $env:GITHUB_ENV
+              $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+              try {
+                $chain.ChainPolicy.RevocationMode = 'NoCheck'
+                $oid = New-Object System.Security.Cryptography.Oid '1.3.6.1.5.5.7.3.3'
+                [void]$chain.ChainPolicy.ApplicationPolicy.Add($oid)
+                if ($chain.Build($signer[0])) {
+                  $config = @{bundle=@{windows=@{
+                    certificateThumbprint=$signer[0].Thumbprint
+                    digestAlgorithm='sha256'
+                    timestampUrl='http://timestamp.digicert.com'
+                    tsp=$true
+                  }}}
+                  "VIBE_SIGNING_MODE=trusted" >> $env:GITHUB_ENV
+                } else {
+                  Write-Warning 'No publicly trusted Windows signing chain. Building unsigned public installers.'
+                  "VIBE_SIGNING_MODE=untrusted-certificate" >> $env:GITHUB_ENV
+                }
+              } finally {
+                $chain.Dispose()
+              }
             } finally {
               if (Test-Path -LiteralPath $certificateFile) { Remove-Item -LiteralPath $certificateFile -Force }
             }
@@ -142,8 +156,11 @@ jobs:
             msi = (Get-AuthenticodeSignature -LiteralPath $msi.FullName).Status.ToString()
             application = (Get-AuthenticodeSignature -LiteralPath "$installDirectory/vibe-kidbright.exe").Status.ToString()
           }
-          if ($env:HAS_WINDOWS_CERT -eq 'true' -and @($report.installer_signatures.Values | Where-Object { $_ -ne 'Valid' }).Count -gt 0) {
-            throw 'The configured Windows certificate did not produce valid installer and application signatures'
+          $report.windows_signing_mode = if ($env:VIBE_SIGNING_MODE) { $env:VIBE_SIGNING_MODE } else { 'no-certificate' }
+          $expectedSignature = if ($report.windows_signing_mode -eq 'trusted') { 'Valid' } else { 'NotSigned' }
+          if (@($report.installer_signatures.Values | Where-Object { $_ -ne $expectedSignature }).Count -gt 0) {
+            Write-Host ($report.installer_signatures | ConvertTo-Json -Compress)
+            throw 'Windows installer and application signature status did not match the selected signing mode'
           }
           $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportPath -Encoding utf8
           $releaseDirectory = New-Item -ItemType Directory -Path installer

@@ -26,7 +26,6 @@
     "active": true,
     "publisher": "NECTEC Inc.",
     "license": "MIT",
-    "licenseFile": "../LICENSE",
     "copyright": "Copyright \u00a9 2026 NECTEC Inc.",
     "resources": {
       "../resources/knowledge_base": "knowledge_base",
