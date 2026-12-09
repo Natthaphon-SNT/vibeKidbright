@@ -47,7 +47,7 @@
 manifest ปัจจุบันยังไม่มีแพ็กเกจ macOS ที่ verified; ปุ่ม Auto Install จึงยังติดตั้ง
  toolchain ให้ Mac ไม่ได้ การเพิ่ม DMG ไม่ได้ปลดการตรวจ integrity นี้
 
-1. เปิด **Setup / Repair ESP-IDF** หรือขยาย widget แจ้งเตือน toolchain
+1. เปิด **Setup / Repair ESP-IDF** ในแถบด้านซ้าย
    บน Mac จะมี **Copy macOS Setup** คัดลอกคำสั่งไปวางใน Terminal บน Mac
    คำสั่งเลือก Python native ตาม CPU และติดตั้ง ESP-IDF **v5.5.1**, compiler,
    CMake, Ninja และ Python environment ที่ `$HOME/.vibekidbright/.espressif`

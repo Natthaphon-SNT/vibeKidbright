@@ -17,7 +17,6 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("../AiChat", () => ({ default: ({ hasUnsavedChanges }: { hasUnsavedChanges: boolean }) => (
   <span data-testid="unsaved-program-state">{String(hasUnsavedChanges)}</span>
 ) }));
-vi.mock("../ToolchainSetup", () => ({ default: () => null }));
 vi.mock("../WikiView", () => ({ default: () => null }));
 vi.mock("../CodeEditor", () => ({
   default: ({ value, onChange, readOnly }: { value: string; onChange: (value: string) => void; readOnly: boolean }) => (

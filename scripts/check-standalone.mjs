@@ -25,7 +25,7 @@ for (const resource of ["../resources/knowledge_base", "../resources/embedding"]
 if (Object.keys(config.bundle.resources).some(path => path.includes("knowledge_base/") && path.includes("*"))) errors.push("Knowledge resources must preserve directories; do not flatten a recursive glob.");
 if (!("../resources/runtime/windows/*.dll" in windows.bundle.resources)) errors.push("MSVC runtime must be included for Windows.");
 if (!/fastembed\s*=\s*\{[^\n]*default-features\s*=\s*false/.test(cargo)) errors.push("Disable fastembed network/hub default features.");
-for (const file of ["src/main.tsx", "src/CodeEditor.tsx", "src/ToolchainSetup.tsx", "src/WikiView.tsx", "src/index.css"]) {
+for (const file of ["src/main.tsx", "src/CodeEditor.tsx", "src/App.tsx", "src/MacosSdkSetup.tsx", "src/WikiView.tsx", "src/index.css"]) {
   const source = read(file);
   if (/@import\s+url\(['"]?https?:\/\//.test(source)) errors.push(`Remote stylesheet dependency in ${file}`);
 }

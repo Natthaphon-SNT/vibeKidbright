@@ -20,7 +20,6 @@ vi.mock("../AiChat", () => ({ default: ({ onApplyToFile, onInjectCode, hasUnsave
   <button onClick={() => { void onApplyToFile("CMakeLists.txt", "AI saved content"); }}>Apply supporting proposal</button>
   <button onClick={() => onInjectCode("AI injected program")}>Inject program</button>
 </div> }));
-vi.mock("../ToolchainSetup", () => ({ default: () => null }));
 vi.mock("../WikiView", () => ({ default: () => null }));
 vi.mock("../CodeEditor", () => ({
   default: ({ value, onChange, readOnly }: { value: string; onChange: (value: string) => void; readOnly: boolean }) => (

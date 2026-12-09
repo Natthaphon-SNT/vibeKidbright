@@ -12,7 +12,6 @@ vi.mock("../AiChat", () => ({ default: ({ onApplyToFile }: { onApplyToFile: (pat
   <button onClick={() => { void onApplyToFile("CMakeLists.txt", "accepted proposal"); }}>Apply supporting file</button>
   <button onClick={() => { void onApplyToFile("D:/other/main/main.c", "wrong project"); }}>Apply foreign file</button>
 </> }));
-vi.mock("../ToolchainSetup", () => ({ default: () => null }));
 vi.mock("../WikiView", () => ({ default: () => null }));
 vi.mock("../CodeEditor", () => ({ default: ({ value, onChange }: { value: string; onChange: (s: string) => void }) =>
   <textarea aria-label="Program editor" value={value} onChange={event => onChange(event.target.value)} /> }));
@@ -42,7 +41,7 @@ describe("Workspace operations keep their original project boundary", () => {
       if (command === "read_project_file") return `code:${args?.path}`;
       if (command === "pick_directory") return OTHER;
       if (command === "get_idf_custom_paths") return {};
-      if (command === "check_esp_idf") return "ESP-IDF Ready";
+      if (command === "check_toolchain") return { status: "ready" };
       if (command === "list_serial_ports" || command === "get_pending_project_reviews") return [];
       if (command === "get_uai_plus_status") return { connected: false, running: false };
       return null;

@@ -2839,8 +2839,8 @@
     {
       "path": "docs/macos-installer-setup.md",
       "category": "repository_document",
-      "bytes": 13629,
-      "sha256": "108c1eac06669aa92c550f2d94691c618e72f3d822f1899beb900cea4f621fc2",
+      "bytes": 13599,
+      "sha256": "fb8dbcccfc13d038d8809e8edc0e704966b1658307a91a7c66e907416b720e2f",
       "line_count": 161,
       "utf8_error": null,
       "replacement_character_lines": [],

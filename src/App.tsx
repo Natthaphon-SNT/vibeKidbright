@@ -4,7 +4,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import AiChat from "./AiChat";
 import CodeEditor from "./CodeEditor";
-import ToolchainSetup from "./ToolchainSetup";
 import WikiView from "./WikiView";
 import LearningWorkspace from "./LearningWorkspace";
 import { parseErrorLine, type ParsedBuildError } from "./errorHints";
@@ -297,34 +296,37 @@ interface FileTab {
   savedContent: string;
 }
 
-// ── AppShell: Toolchain gate wrapper ─────────────────────────────────
-function AppShell() {
-  const [toolchainReady, setToolchainReady] = React.useState(false);
-  const [isRefreshing, setIsRefreshing] = React.useState(false);
-  const [isInstallingToolchain, setIsInstallingToolchain] = React.useState(false);
+interface ToolchainStatus {
+  status: "ready" | "not_installed";
+  path?: string | null;
+  platform?: string;
+  error?: string;
+}
 
-  /** Soft-refresh: re-check toolchain โดยที่ state ของ App ไม่หาย */
-  const refreshToolchain = React.useCallback(async () => {
-    if (isRefreshing) return;
-    setIsRefreshing(true);
-    toast("🔄 กำลังตรวจสอบ Toolchain...", "info");
-    try {
-      const result = await invoke("check_toolchain") as { status: string; version: string | null };
-      if (result.status === "ready") {
-        setToolchainReady(true);
-        toast(`✅ Toolchain v${result.version ?? ""} พร้อมใช้งาน`, "success");
-      } else {
-        // toolchain ไม่มี/ถูกลบ → แสดง ToolchainSetup อีกครั้ง
-        setToolchainReady(false);
-        toast("⚠️ Toolchain ไม่พบ — กรุณาติดตั้งใหม่", "error");
-      }
-    } catch (err) {
-      setToolchainReady(false);
-      toast(`❌ ตรวจสอบ Toolchain ล้มเหลว: ${err}`, "error");
-    } finally {
-      setIsRefreshing(false);
+function AppShell() {
+  const [toolchainStatus, setToolchainStatus] = useState<ToolchainStatus>();
+  const [isCheckingToolchain, setIsCheckingToolchain] = useState(true);
+  const activeCheck = useRef<Promise<void> | null>(null);
+
+  const refreshToolchain = React.useCallback((afterChange = false): Promise<void> => {
+    if (activeCheck.current) {
+      return afterChange ? activeCheck.current.then(() => refreshToolchain()) : activeCheck.current;
     }
-  }, [isRefreshing]);
+    setIsCheckingToolchain(true);
+    const check = invoke<ToolchainStatus>("check_toolchain")
+      .then(setToolchainStatus)
+      .catch(error => setToolchainStatus({ status: "not_installed", error: String(error) }))
+      .finally(() => {
+        activeCheck.current = null;
+        setIsCheckingToolchain(false);
+      });
+    activeCheck.current = check;
+    return check;
+  }, []);
+
+  useEffect(() => {
+    void refreshToolchain();
+  }, [refreshToolchain]);
 
   // ── ดักจับ F5 / Ctrl+R / Ctrl+Shift+R → soft-refresh แทน hard reload ──
   React.useEffect(() => {
@@ -336,7 +338,7 @@ function AppShell() {
       if (isF5 || isCtrlR || isCtrlShiftR) {
         e.preventDefault();
         e.stopPropagation();
-        refreshToolchain();
+        void refreshToolchain();
       }
     };
 
@@ -347,69 +349,23 @@ function AppShell() {
   return (
     <>
       <App
-        toolchainReady={toolchainReady}
+        toolchainStatus={toolchainStatus}
+        isCheckingToolchain={isCheckingToolchain}
         onRefreshToolchain={refreshToolchain}
-        isInstallingToolchain={isInstallingToolchain}
-        onInstallingToolchainChange={setIsInstallingToolchain}
       />
       <ToastHost />
-      {/* Refresh overlay indicator */}
-      {isRefreshing && (
-        <div
-          style={{
-            position: "fixed",
-            top: 12,
-            right: 16,
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "6px 14px",
-            borderRadius: 8,
-            background: "rgba(30,30,40,0.92)",
-            border: "1px solid rgba(99,102,241,0.5)",
-            color: "#a5b4fc",
-            fontSize: 12,
-            fontWeight: 600,
-            backdropFilter: "blur(8px)",
-            boxShadow: "0 4px 24px rgba(0,0,0,0.4)",
-          }}
-        >
-          <div
-            style={{
-              width: 12,
-              height: 12,
-              border: "2px solid rgba(99,102,241,0.4)",
-              borderTop: "2px solid #818cf8",
-              borderRadius: "50%",
-              animation: "spin 0.7s linear infinite",
-            }}
-          />
-          ตรวจสอบ Toolchain...
-        </div>
-      )}
-      {!toolchainReady && (
-        <ToolchainSetup
-          onReady={() => setToolchainReady(true)}
-          mini={true}
-          isInstalling={isInstallingToolchain}
-          onInstallingChange={setIsInstallingToolchain}
-        />
-      )}
     </>
   );
 }
 
 function App({
-  toolchainReady = true,
+  toolchainStatus,
+  isCheckingToolchain,
   onRefreshToolchain,
-  isInstallingToolchain = false,
-  onInstallingToolchainChange = () => {},
 }: {
-  toolchainReady?: boolean;
-  onRefreshToolchain?: () => void;
-  isInstallingToolchain?: boolean;
-  onInstallingToolchainChange?: (isInstalling: boolean) => void;
+  toolchainStatus?: ToolchainStatus;
+  isCheckingToolchain: boolean;
+  onRefreshToolchain: (afterChange?: boolean) => Promise<void>;
 }) {
   const [darkMode, setDarkMode] = React.useState(() => {
     return localStorage.getItem("vibe-theme") === "dark";
@@ -426,9 +382,8 @@ function App({
   React.useEffect(() => {
     document.documentElement.setAttribute("data-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
-  const [status, setStatus] = useState("Checking ESP-IDF...");
-  const isSettingUpEspIdf = isInstallingToolchain;
-  const setIsSettingUpEspIdf = onInstallingToolchainChange;
+  const toolchainReady = !isCheckingToolchain && toolchainStatus?.status === "ready";
+  const [isSettingUpEspIdf, setIsSettingUpEspIdf] = useState(false);
   const [espIdfSetupNote, setEspIdfSetupNote] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
   const [terminalInput, setTerminalInput] = useState("");
@@ -603,8 +558,7 @@ function App({
       });
       addLog(`✅ ${result}`);
       setShowSetupModal(false);
-      await checkEnvironment();
-      onRefreshToolchain?.();
+      await onRefreshToolchain(true);
     } catch (err) {
       setSetupModalError(String(err));
       addLog(`❌ Path validation failed: ${err}`);
@@ -618,8 +572,7 @@ function App({
     setCustomIdfPath("");
     setCustomToolsPath("");
     addLog("Custom paths cleared. Using auto-detection.");
-    await checkEnvironment();
-    onRefreshToolchain?.();
+    await onRefreshToolchain(true);
   };
 
   const handlePickIdfPath = async () => {
@@ -631,11 +584,6 @@ function App({
     const path = await invoke("pick_directory").catch(() => null);
     if (path) setCustomToolsPath(path as string);
   };
-
-  // Keep the footer in sync after native setup/recheck changes SDK readiness.
-  useEffect(() => {
-    checkEnvironment();
-  }, [toolchainReady]);
 
   useEffect(() => {
     const unlistenTerminal = listen("terminal-output", (event) => {
@@ -1246,7 +1194,7 @@ function App({
 
     setIsSettingUpEspIdf(true);
     setEspIdfSetupNote("Connecting to Espressif Installation Manager...");
-    setStatus("Installing ESP-IDF from Espressif...");
+    setSetupModalError("");
     addLog("Starting Espressif ESP-IDF 5.5.4 setup for KidBright32.");
 
     // Subscribe to toolchain-progress events แสดงใน terminal
@@ -1260,27 +1208,15 @@ function App({
       );
       const result = await invoke("download_toolchain", { url: null, destination: sdkDestination });
       addLog(`✅ ${result}`);
-      await checkEnvironment();
-      onRefreshToolchain?.();
+      await onRefreshToolchain(true);
     } catch (err) {
       addLog(`❌ Espressif toolchain setup failed: ${err}`);
-      setStatus("❌ Installation Failed");
-      setEspIdfSetupNote(`Failed: ${err}`);
+      setSetupModalError(String(err));
+      toast("ESP-IDF installation failed. Open Setup / Repair ESP-IDF for details.", "error");
     } finally {
       unlisten?.();
-      setIsSettingUpEspIdf(false);
-    }
-  };
-
-  const checkEnvironment = async () => {
-    try {
-      const result = await invoke("check_esp_idf");
-      setStatus(result as string);
       setEspIdfSetupNote("");
-    } catch (err) {
-      setStatus("ESP-IDF needs setup");
-      setEspIdfSetupNote(String(err));
-      addLog(`⚠️ ${err}`);
+      setIsSettingUpEspIdf(false);
     }
   };
 
@@ -1551,7 +1487,9 @@ function App({
       return;
     }
     if (!toolchainReady || isSettingUpEspIdf) {
-      toast("Wait for ESP-IDF setup to finish before building.", "info");
+      toast(isCheckingToolchain || isSettingUpEspIdf
+        ? "Wait for ESP-IDF setup to finish before building."
+        : "Open Setup / Repair ESP-IDF to configure the SDK before building.", "info");
       return;
     }
     // Lock before any save/disconnect await, including repeated shortcut events.
@@ -1804,28 +1742,30 @@ function App({
 
         <div className="p-4" style={{ borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-hover)' }}>
           <div className="flex items-center gap-2 text-xs mb-3">
-            <div className={`w-2 h-2 rounded-full ${status.includes("Ready") || status.includes("OK") ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]" : "bg-amber-500"}`}></div>
-            <span className="text-neutral-400 truncate font-medium flex-1" style={{ color: 'var(--text-muted)' }}>{status.split(":")[0]}</span>
-            {/* Refresh toolchain button (F5) */}
-            {onRefreshToolchain && (
-              <button
-                onClick={onRefreshToolchain}
-                title="ตรวจสอบ Toolchain อีกครั้ง (F5)"
-                className="p-1 rounded transition-all active:scale-90"
-                style={{ color: 'var(--text-muted)' }}
-                onMouseEnter={e => { e.currentTarget.style.color = '#818cf8'; e.currentTarget.style.backgroundColor = 'rgba(99,102,241,0.12)'; }}
-                onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.backgroundColor = ''; }}
-              >
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-              </button>
-            )}
+            <div aria-hidden="true" className={`w-2 h-2 rounded-full ${toolchainReady && !isSettingUpEspIdf ? "bg-emerald-500" : "bg-amber-500"}`}></div>
+            <span role="status" className="truncate font-medium flex-1" style={{ color: 'var(--text-muted)' }}
+              title={toolchainReady ? toolchainStatus?.path ?? undefined : undefined}>
+              {isSettingUpEspIdf ? "Installing ESP-IDF…" : isCheckingToolchain ? "Checking ESP-IDF…" : toolchainReady ? "ESP-IDF Ready" : "ESP-IDF needs setup"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void onRefreshToolchain()}
+              disabled={isCheckingToolchain || isSettingUpEspIdf}
+              title="ตรวจสอบ Toolchain อีกครั้ง (F5)"
+              className="p-1 rounded transition-all active:scale-90"
+              style={{ color: 'var(--text-muted)' }}
+              onMouseEnter={e => { e.currentTarget.style.color = '#818cf8'; e.currentTarget.style.backgroundColor = 'rgba(99,102,241,0.12)'; }}
+              onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.backgroundColor = ''; }}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
           </div>
 
           {espIdfSetupNote && (
-            <div className="text-[10px] leading-relaxed mb-3 rounded p-2" style={{ color: 'var(--text-muted)', border: '1px solid var(--border-color)', backgroundColor: 'var(--bg-hover)' }}>
+            <div className="text-[10px] leading-relaxed mb-3 rounded p-2 line-clamp-2 break-all" title={espIdfSetupNote} style={{ color: 'var(--text-muted)', border: '1px solid var(--border-color)', backgroundColor: 'var(--bg-hover)' }}>
               {espIdfSetupNote}
             </div>
           )}
@@ -1840,7 +1780,7 @@ function App({
               : activeView === "learning"
                 ? "Open the code workspace and confirm the target board before Build & Flash"
               : !toolchainReady
-                ? "Waiting for toolchain download to complete..."
+                ? "Use Setup / Repair ESP-IDF to configure the SDK"
                 : "Build & Flash (Ctrl+Shift+B)"}
             className="w-full justify-center text-sm px-4 py-2 rounded-lg transition-all duration-200 font-bold flex items-center gap-2 shadow-lg active:scale-[0.98]"
             style={activeView === "learning" || isBuilding || !toolchainReady || !isBuildFlashSupported(selectedBoard)
@@ -1853,11 +1793,12 @@ function App({
                 <div className="w-3 h-3 border-2 border-neutral-500 border-t-neutral-300 rounded-full animate-spin" />
                 Building...
               </>
+            ) : isSettingUpEspIdf ? (
+              "Installing ESP-IDF…"
+            ) : isCheckingToolchain ? (
+              "Checking SDK…"
             ) : !toolchainReady ? (
-              <>
-                <div className="w-3 h-3 border-2 border-amber-700 border-t-amber-400 rounded-full animate-spin" />
-                Toolchain Loading...
-              </>
+              "ESP-IDF setup required"
             ) : (
               <>
                 Build &amp; Flash
@@ -2349,9 +2290,11 @@ function App({
       {/* ── Setup / Repair ESP-IDF Modal ── */}
       {showSetupModal && (
         <div className="absolute inset-0 backdrop-blur-sm flex items-center justify-center z-50" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}>
-          <div className="rounded-xl p-6 w-[480px] animate-fadein" style={{ backgroundColor: 'var(--bg-modal)', border: '1px solid var(--border-color)', boxShadow: 'var(--shadow-lg)' }}>
-            <h3 className="text-lg font-bold text-neutral-200 mb-1 flex items-center gap-2">
-              <span className="text-amber-400">⚙</span> Setup / Repair ESP-IDF
+          <div role="dialog" aria-modal="true" aria-labelledby="sdk-setup-title"
+            className="rounded-xl p-6 w-[480px] max-h-full overflow-auto animate-fadein"
+            style={{ backgroundColor: 'var(--bg-modal)', border: '1px solid var(--border-color)', boxShadow: 'var(--shadow-lg)' }}>
+            <h3 id="sdk-setup-title" className="text-lg font-bold text-neutral-200 mb-1 flex items-center gap-2">
+              <span aria-hidden="true" className="text-amber-400">⚙</span> Setup / Repair ESP-IDF
             </h3>
             <p className="text-xs text-neutral-500 mb-5">
               Choose how to configure your ESP-IDF environment
@@ -2364,9 +2307,9 @@ function App({
                 <span className="text-[10px] text-neutral-500 bg-neutral-700 px-1.5 py-0.5 rounded">Recommended if ESP-IDF already installed</span>
               </div>
 
-              {setupModalError && (
-                <div className="mb-3 p-2 bg-red-500/10 border border-red-500/20 rounded text-xs text-red-400">
-                  {setupModalError}
+              {(setupModalError || toolchainStatus?.error) && (
+                <div role="alert" className="mb-3 max-h-24 overflow-auto break-words p-2 bg-red-500/10 border border-red-500/20 rounded text-xs text-red-400">
+                  {setupModalError || toolchainStatus?.error}
                 </div>
               )}
 
@@ -2431,10 +2374,9 @@ function App({
             </div>
 
             {/* Tab: Auto Install */}
-            {isMacOS() ? <MacosSdkSetup onRecheck={async () => {
-              await checkEnvironment();
-              onRefreshToolchain?.();
-            }} /> : navigator.platform.startsWith("Linux") ? (
+            {toolchainStatus?.platform === "macos" || isMacOS() ? (
+              <MacosSdkSetup onRecheck={() => onRefreshToolchain(true)} />
+            ) : toolchainStatus?.platform === "linux" || navigator.platform.startsWith("Linux") ? (
               <p className="mb-5 text-xs text-neutral-300">
                 ติดตั้ง ESP-IDF สำหรับ Linux แล้วระบุโฟลเดอร์ ESP-IDF และ Tools ใน Manual Path ด้านบน
               </p>

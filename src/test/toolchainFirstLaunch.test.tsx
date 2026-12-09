@@ -1,84 +1,123 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ToolchainSetup from "../ToolchainSetup";
-const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
+import App from "../App";
+
+const { invokeMock, listeners } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invokeMock(...args) }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: (...args: unknown[]) => listenMock(...args) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, listener: (event: { payload: unknown }) => void) => {
+    listeners.set(name, listener);
+    return () => listeners.delete(name);
+  }),
+}));
+vi.mock("../AiChat", () => ({ default: () => null }));
+vi.mock("../WikiView", () => ({ default: () => null }));
+vi.mock("../CodeEditor", () => ({ default: () => null }));
 
-describe("First launch without a toolchain", () => {
-  beforeEach(() => { listenMock.mockResolvedValue(() => {}); });
-  afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); invokeMock.mockReset(); listenMock.mockReset(); });
-  it("keeps the IDE usable without auto-downloading until the user chooses installation", async () => {
-    vi.useFakeTimers();
-    invokeMock.mockImplementation((command: string) => command === "check_toolchain"
-      ? Promise.resolve({ status: "not_installed", version: null }) : new Promise(() => {}));
-    await act(async () => { render(<ToolchainSetup onReady={vi.fn()} />); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
-    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["check_toolchain"]);
-    fireEvent.click(screen.getByRole("button", { name: /Install Toolchain/ }));
-    expect(invokeMock).toHaveBeenCalledWith("download_toolchain", { url: null });
-  });
-  it("shows the full installation error in the expanded mini widget and allows retry", async () => {
-    const message = "Cannot save SDK file frameworks/esp-idf/components/very-long-path/tool.txt: The system cannot find the path specified. (os error 3)";
-    invokeMock.mockImplementation((command: string) => command === "check_toolchain"
-      ? Promise.resolve({ status: "not_installed", version: null }) : Promise.reject(message));
-    await act(async () => { render(<ToolchainSetup mini onReady={vi.fn()} />); });
-    fireEvent.click(screen.getByText("Toolchain not installed"));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Install Toolchain/ })); });
-    expect(screen.getByRole("alert")).toHaveTextContent(message);
-    expect(screen.getByText(`[ERROR] ${message}`)).toBeVisible();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Retry Installation/ })); });
-    expect(invokeMock.mock.calls.filter(([command]) => command === "download_toolchain")).toHaveLength(2);
-  });
-  it("shows integrity rejection without marking ready or invoking another installation route", async () => {
-    const onReady = vi.fn();
-    const message = "Toolchain integrity: kidbright-tools is unverified. Installation is disabled. The existing toolchain was retained.";
-    invokeMock.mockImplementation((command: string) => command === "check_toolchain"
-      ? Promise.resolve({ status: "not_installed", version: null }) : Promise.reject(message));
-    await act(async () => { render(<ToolchainSetup mini onReady={onReady} />); });
-    fireEvent.click(screen.getByText("Toolchain not installed"));
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Install Toolchain/ })); });
-    expect(screen.getByRole("alert")).toHaveTextContent(message);
-    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["check_toolchain", "download_toolchain"]);
-    expect(onReady).not.toHaveBeenCalled();
-  });
-  it("renders verification progress without announcing installation success", async () => {
-    const onReady = vi.fn();
-    invokeMock.mockImplementation((command: string) => command === "check_toolchain"
-      ? Promise.resolve({ status: "not_installed", version: null }) : new Promise(() => {}));
-    await act(async () => { render(<ToolchainSetup onReady={onReady} />); });
-    fireEvent.click(screen.getByRole("button", { name: /Install Toolchain/ }));
-    const callback = listenMock.mock.calls[0][1];
-    act(() => callback({ payload: { stage: "verifying", percent: 99, message: "Rechecking archive SHA-256 before activation..." } }));
-    expect(screen.getByText("Checking toolchain SHA-256...")).toBeVisible();
-    expect(screen.getByText("Rechecking archive SHA-256 before activation...")).toBeVisible();
-    expect(onReady).not.toHaveBeenCalled();
+const ready = { status: "ready", path: "D:\\SDK\\esp-idf", platform: "windows" };
+const missing = { status: "not_installed", platform: "windows", error: "ESP-IDF Python is missing." };
+
+function pending<T>() {
+  let resolve!: (result: T) => void;
+  const promise = new Promise<T>(finish => { resolve = finish; });
+  return { promise, resolve };
+}
+
+function openSetup() {
+  fireEvent.click(screen.getByRole("button", { name: /Setup \/ Repair ESP-IDF/ }));
+  return within(screen.getByRole("dialog", { name: "Setup / Repair ESP-IDF" }));
+}
+
+describe("Toolchain status in the sidebar", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem("vibe-active-view", "editor");
+    listeners.clear();
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "check_toolchain") return missing;
+      if (command === "get_idf_custom_paths") return { idf_path: "D:\\SDK\\esp-idf", tools_path: "D:\\SDK\\tools" };
+      return [];
+    });
   });
 
-  it("routes Linux users to a native SDK without offering the Windows installer", async () => {
-    invokeMock.mockResolvedValue({ status: "not_installed", platform: "linux" });
-    await act(async () => { render(<ToolchainSetup mini onReady={vi.fn()} />); });
-    fireEvent.click(screen.getByText("Toolchain not installed"));
-    expect(screen.getByText(/ESP-IDF.*Linux/)).toBeVisible();
-    expect(screen.queryByRole("button", { name: /Install Toolchain/ })).toBeNull();
-    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["check_toolchain"]);
+  afterEach(cleanup);
+
+  it("checks the SDK once on startup and keeps the editor clear while a check is pending or the SDK is missing", async () => {
+    const initial = pending<typeof missing>();
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string) => command === "check_toolchain" ? initial.promise : original(command));
+    render(<App />);
+
+    expect(screen.getByText("Checking ESP-IDF…")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("Toolchain not installed")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "F5" });
+    fireEvent.keyDown(window, { key: "F5" });
+
+    await act(async () => initial.resolve(missing));
+    expect(screen.getByText("ESP-IDF needs setup")).toBeVisible();
+    expect(screen.getByRole("button", { name: "ESP-IDF setup required" })).toBeDisabled();
+    expect(screen.queryByText(missing.error)).not.toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([command]) => command === "check_toolchain")).toHaveLength(1);
+    expect(invokeMock).not.toHaveBeenCalledWith("check_esp_idf");
+    expect(invokeMock.mock.calls.some(([command]) => command === "download_toolchain")).toBe(false);
+
+    expect(openSetup().getByRole("alert")).toHaveTextContent(missing.error);
   });
 
-  it("guides both Mac architectures to native SDK setup and rechecks instead of downloading the Windows ZIP", async () => {
-    vi.useFakeTimers();
-    const onReady = vi.fn();
-    const error = "ESP-IDF Python environment is missing or broken. Install the native tools.";
-    invokeMock.mockResolvedValueOnce({ status: "not_installed", platform: "macos", error })
-      .mockResolvedValueOnce({ status: "ready", platform: "macos", version: "5.5.1" })
-      .mockResolvedValueOnce({ status: "ready", platform: "macos", version: "5.5.1" });
-    await act(async () => { render(<ToolchainSetup onReady={onReady} />); });
-    expect(screen.getByRole("region", { name: "macOS ESP-IDF setup" })).toBeVisible();
-    expect(screen.getByText(/Apple Silicon และ Intel/)).toBeVisible();
-    expect(screen.queryByRole("button", { name: /Install Toolchain/ })).toBeNull();
-    expect(onReady).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Check Native SDK" }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-    expect(onReady).toHaveBeenCalledTimes(1);
-    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(["check_toolchain", "select_native_macos_sdk", "check_toolchain"]);
+  it("rechecks after saving paths even if a check from the previous configuration is still pending", async () => {
+    const initial = pending<typeof missing>();
+    const original = invokeMock.getMockImplementation()!;
+    const checks = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue(ready);
+    invokeMock.mockImplementation((command: string) => command === "check_toolchain" ? checks() : original(command));
+    render(<App />);
+    const setup = openSetup();
+    const save = setup.getByRole("button", { name: "Save & Apply" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(async () => { fireEvent.click(save); });
+    expect(checks).toHaveBeenCalledTimes(1);
+
+    await act(async () => initial.resolve(missing));
+    expect(await screen.findByText("ESP-IDF Ready")).toHaveAttribute("title", ready.path);
+    expect(screen.getByRole("button", { name: /Build & Flash/ })).toBeEnabled();
+    expect(checks).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows progress inline and preserves the full installation error in Setup", async () => {
+    const original = invokeMock.getMockImplementation()!;
+    let rejectInstall!: (error: string) => void;
+    const download = new Promise((_resolve, reject) => { rejectInstall = reject; });
+    invokeMock.mockImplementation((command: string) => command === "download_toolchain" ? download : original(command));
+    render(<App />);
+    await screen.findByText("ESP-IDF needs setup");
+    const setup = openSetup();
+    await act(async () => { fireEvent.click(setup.getByRole("button", { name: "Install from Espressif" })); });
+    expect(invokeMock).toHaveBeenCalledWith("download_toolchain", { url: null, destination: null });
+
+    act(() => listeners.get("toolchain-progress")?.({ payload: { stage: "verifying", percent: 15, message: "Checking signature" } }));
+    expect(screen.getByText("15% — Checking signature")).toBeVisible();
+    expect(screen.queryByText("Setup Error")).not.toBeInTheDocument();
+
+    const error = "Espressif installer SHA-256 or size did not match the pinned release.";
+    await act(async () => rejectInstall(error));
+    expect(screen.queryByText("15% — Checking signature")).not.toBeInTheDocument();
+    expect(openSetup().getByRole("alert")).toHaveTextContent(error);
+  });
+
+  it.each(["linux", "macos"])("opens the native %s setup route from the sidebar", async platform => {
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string) => command === "check_toolchain"
+      ? Promise.resolve({ ...missing, platform }) : original(command));
+    render(<App />);
+    await screen.findByText("ESP-IDF needs setup");
+
+    const setup = openSetup();
+    expect(setup.queryByRole("button", { name: "Install from Espressif" })).not.toBeInTheDocument();
+    if (platform === "macos") expect(setup.getByRole("region", { name: "macOS ESP-IDF setup" })).toBeVisible();
+    else expect(setup.getByText(/ESP-IDF.*Linux/)).toBeVisible();
   });
 });
